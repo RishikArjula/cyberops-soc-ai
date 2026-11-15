@@ -48,6 +48,8 @@ The CLI evaluates configuration in the following strict, predictable precedence 
 - If `--confirm-project` (CLI) and `CONFIRM_SUPABASE_PROJECT` (environment/file) both exist but specify different targets, the CLI aborts immediately with a conflicting configuration error before initiating any network connections.
 - The resolved `SUPABASE_URL` is parsed and its hostname is strictly validated against the project confirmation. If there is any mismatch, the CLI aborts without sending any requests.
 
+> **Backend Precedence & Staging Note:** Runtime backend services (`src/server/ai/copilotAuth.ts` and `src/server/activity/accountActivityService.ts`) now follow the same `SUPABASE_URL` -> `VITE_SUPABASE_URL` fallback precedence as this CLI, with strict URL normalization and fail-closed conflict rejection. Staging-aware `.env` loading (`Stage 1I-B`) remains future work and is not yet supported by `bootstrap:admin`. See [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md) for the full backend/frontend environment specification.
+
 Choose one of the two hardened methods below:
 
 ### Method A (Recommended): Ephemeral Restricted File (`.env.bootstrap`)

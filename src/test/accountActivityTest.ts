@@ -27,6 +27,8 @@ import {
   VerifiedTokenIdentity,
   createDefaultAccountActivityDeps,
   extractVerifiedJwtClaims,
+  resolveServerSupabaseEnv,
+  resolveServerSupabaseUrl,
 } from '../server/activity/accountActivityService';
 import {
   ACCOUNT_ACTIVITY_REQUEST_TIMEOUT_MS,
@@ -1257,6 +1259,7 @@ async function runAccountActivityTests() {
       const addr = mockGoTrueServer.address();
       const mockPort = typeof addr === 'object' && addr ? addr.port : 0;
       const publicAnonKey = 'sb_publishable_public_client_test_key';
+      process.env.SUPABASE_URL = `http://127.0.0.1:${mockPort}`;
       process.env.VITE_SUPABASE_URL = `http://127.0.0.1:${mockPort}`;
       process.env.VITE_SUPABASE_ANON_KEY = publicAnonKey;
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'secret-service-role-should-never-appear-in-user-recovery';
@@ -1307,6 +1310,148 @@ async function runAccountActivityTests() {
       } else {
         process.env[k] = v;
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Group 3C: Stage 1I-A Backend Supabase URL Precedence, Conflict Guard & Secret Safety
+  // ---------------------------------------------------------------------------
+  console.log('\n-- Group 3C: Backend Supabase URL Precedence, Conflict Guard & Secret Safety --');
+  const savedUrlTestEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    VITE_SUPABASE_PUBLISHABLE_KEY: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    SUPABASE_PUBLISHABLE_KEY: process.env.SUPABASE_PUBLISHABLE_KEY,
+  };
+
+  try {
+    const testServiceSecret = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.activity_secret_key_never_expose';
+    const testClientKey = 'sb_publishable_activity_client_key_12345';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = testServiceSecret;
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY = testClientKey;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_PUBLISHABLE_KEY;
+
+    // 1. Only SUPABASE_URL configured
+    process.env.SUPABASE_URL = '  https://Activity-Primary.supabase.co/ ';
+    delete process.env.VITE_SUPABASE_URL;
+    const onlyPrimaryEnv = resolveServerSupabaseEnv();
+    check(
+      onlyPrimaryEnv.supabaseUrl === 'https://activity-primary.supabase.co' &&
+        onlyPrimaryEnv.urlSource === 'SUPABASE_URL' &&
+        createDefaultAccountActivityDeps().isServiceRoleConfigured() === true,
+      'AccountActivity resolves normalized SUPABASE_URL when only SUPABASE_URL is configured'
+    );
+
+    // 2. Only VITE_SUPABASE_URL configured (fallback)
+    delete process.env.SUPABASE_URL;
+    process.env.VITE_SUPABASE_URL = 'https://Activity-Fallback.supabase.co:443/';
+    const onlyFallbackEnv = resolveServerSupabaseEnv();
+    check(
+      onlyFallbackEnv.supabaseUrl === 'https://activity-fallback.supabase.co' &&
+        onlyFallbackEnv.urlSource === 'VITE_SUPABASE_URL' &&
+        createDefaultAccountActivityDeps().isServiceRoleConfigured() === true,
+      'AccountActivity falls back to normalized VITE_SUPABASE_URL when SUPABASE_URL is unset'
+    );
+
+    // 3. Both configured with identical normalized project hosts
+    process.env.SUPABASE_URL = 'https://activity-shared.supabase.co';
+    process.env.VITE_SUPABASE_URL = 'https://ACTIVITY-SHARED.supabase.co:443///';
+    const matchingBothEnv = resolveServerSupabaseEnv();
+    check(
+      matchingBothEnv.supabaseUrl === 'https://activity-shared.supabase.co' &&
+        matchingBothEnv.urlSource === 'SUPABASE_URL' &&
+        createDefaultAccountActivityDeps().isServiceRoleConfigured() === true,
+      'AccountActivity accepts matching SUPABASE_URL and VITE_SUPABASE_URL hosts with SUPABASE_URL precedence'
+    );
+
+    // 4. Both configured with different project hosts -> fail closed everywhere
+    process.env.SUPABASE_URL = 'https://activity-prod.supabase.co';
+    process.env.VITE_SUPABASE_URL = 'https://activity-staging.supabase.co';
+    const conflictingEnv = resolveServerSupabaseEnv();
+    const conflictDeps = createDefaultAccountActivityDeps();
+    const conflictService = new AccountActivityService();
+    const conflictVerify = await conflictDeps.verifyToken(analystJwt);
+    const conflictReauth = await conflictDeps.reauthWithPassword(analystUser.email, CURRENT_SECRET);
+    const conflictRecovery = await conflictDeps.updatePasswordWithRecoveryJwt(
+      recoveryJwt,
+      analystUser.id,
+      NEXT_SECRET
+    );
+    const conflictLoginResult = await conflictService.recordVerifiedLogin(analystJwt);
+    check(
+      conflictingEnv.supabaseUrl === undefined &&
+        conflictingEnv.urlReason === 'conflict' &&
+        conflictDeps.isServiceRoleConfigured() === false &&
+        conflictVerify === null &&
+        conflictReauth.status === 503 &&
+        conflictRecovery.status === 503 &&
+        conflictLoginResult.status === 503 &&
+        conflictLoginResult.code === 'ACTIVITY_SERVICE_UNCONFIGURED',
+      'AccountActivity fails closed across env, deps, and service endpoints when SUPABASE_URL and VITE_SUPABASE_URL conflict'
+    );
+
+    // 5. Missing URL -> fail closed
+    delete process.env.SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_URL;
+    const missingEnv = resolveServerSupabaseEnv();
+    check(
+      missingEnv.supabaseUrl === undefined &&
+        missingEnv.urlReason === 'missing' &&
+        createDefaultAccountActivityDeps().isServiceRoleConfigured() === false,
+      'AccountActivity fails closed when both SUPABASE_URL and VITE_SUPABASE_URL are missing'
+    );
+
+    // 6. Invalid URL cases
+    const invalidMalformed = resolveServerSupabaseUrl({ SUPABASE_URL: ':::not-valid:::' });
+    const invalidPlaceholder = resolveServerSupabaseUrl({
+      VITE_SUPABASE_URL: 'https://your-project-id.supabase.co',
+    });
+    const invalidProtocol = resolveServerSupabaseUrl({
+      SUPABASE_URL: 'ftp://activity.supabase.co',
+    });
+    const invalidCredentials = resolveServerSupabaseUrl({
+      SUPABASE_URL: 'https://svc:leak-password-999@activity-a.supabase.co',
+      VITE_SUPABASE_URL: 'https://activity-b.supabase.co',
+    });
+    check(
+      !invalidMalformed.ok &&
+        invalidMalformed.reason === 'invalid' &&
+        !invalidPlaceholder.ok &&
+        invalidPlaceholder.reason === 'invalid' &&
+        !invalidProtocol.ok &&
+        invalidProtocol.reason === 'invalid' &&
+        !invalidCredentials.ok &&
+        invalidCredentials.reason === 'invalid',
+      'AccountActivity rejects malformed, placeholder, non-HTTP(S), and credential-embedded URLs'
+    );
+
+    // 7. No secret values exposed in any returned error message
+    const allErrorStrings = [
+      conflictingEnv.urlError || '',
+      conflictReauth.error || '',
+      conflictRecovery.error || '',
+      conflictLoginResult.error || '',
+      missingEnv.urlError || '',
+      invalidMalformed.error || '',
+      invalidCredentials.error || '',
+    ].join(' | ');
+    check(
+      !allErrorStrings.includes(testServiceSecret) &&
+        !allErrorStrings.includes(testClientKey) &&
+        !allErrorStrings.includes('leak-password-999') &&
+        !allErrorStrings.includes('activity-prod') &&
+        !allErrorStrings.includes('activity-staging'),
+      'AccountActivity URL validation and failure responses never leak secret keys, embedded passwords, or raw URLs'
+    );
+  } finally {
+    for (const [k, v] of Object.entries(savedUrlTestEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
     }
   }
 

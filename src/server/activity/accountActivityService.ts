@@ -155,18 +155,126 @@ function sanitizeServerAuthError(message: string | undefined, fallback: string):
   return fallback;
 }
 
-function resolveServerSupabaseEnv(): {
+export interface BackendSupabaseUrlResolution {
+  ok: boolean;
+  url?: string;
+  source?: 'SUPABASE_URL' | 'VITE_SUPABASE_URL';
+  reason?: 'missing' | 'invalid' | 'conflict';
+  error?: string;
+}
+
+function normalizeAndValidateSupabaseUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.toLowerCase().includes('your-project-id')) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  if (!parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return null;
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}`;
+}
+
+export function resolveServerSupabaseUrl(
+  env: Record<string, string | undefined> = process.env
+): BackendSupabaseUrlResolution {
+  const rawPrimary = env.SUPABASE_URL?.trim() || '';
+  const rawFallback = env.VITE_SUPABASE_URL?.trim() || '';
+
+  if (!rawPrimary && !rawFallback) {
+    return {
+      ok: false,
+      reason: 'missing',
+      error: 'Supabase URL is missing: configure SUPABASE_URL (or VITE_SUPABASE_URL as fallback).',
+    };
+  }
+
+  const normalizedPrimary = rawPrimary ? normalizeAndValidateSupabaseUrl(rawPrimary) : null;
+  const normalizedFallback = rawFallback ? normalizeAndValidateSupabaseUrl(rawFallback) : null;
+
+  if (rawPrimary && !normalizedPrimary) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      error: 'Configured SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (rawFallback && !normalizedFallback) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      error: 'Configured VITE_SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (normalizedPrimary && normalizedFallback) {
+    if (normalizedPrimary !== normalizedFallback) {
+      return {
+        ok: false,
+        reason: 'conflict',
+        error: 'Conflicting Supabase URLs: SUPABASE_URL and VITE_SUPABASE_URL point to different Supabase project hosts.',
+      };
+    }
+    return {
+      ok: true,
+      url: normalizedPrimary,
+      source: 'SUPABASE_URL',
+    };
+  }
+
+  if (normalizedPrimary) {
+    return {
+      ok: true,
+      url: normalizedPrimary,
+      source: 'SUPABASE_URL',
+    };
+  }
+
+  return {
+    ok: true,
+    url: normalizedFallback!,
+    source: 'VITE_SUPABASE_URL',
+  };
+}
+
+export function resolveServerSupabaseEnv(
+  env: Record<string, string | undefined> = process.env
+): {
   supabaseUrl?: string;
+  urlSource?: 'SUPABASE_URL' | 'VITE_SUPABASE_URL';
+  urlReason?: 'missing' | 'invalid' | 'conflict';
+  urlError?: string;
   serviceRoleKey?: string;
   clientKey?: string;
 } {
-  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)?.trim() || undefined;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
+  const urlResolution = resolveServerSupabaseUrl(env);
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
   const clientKey = resolveSupabaseKey(
-    process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY,
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_PUBLISHABLE_KEY
+    env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY,
+    env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY
   );
-  return { supabaseUrl, serviceRoleKey, clientKey };
+  return {
+    supabaseUrl: urlResolution.ok ? urlResolution.url : undefined,
+    urlSource: urlResolution.source,
+    urlReason: urlResolution.reason,
+    urlError: urlResolution.error,
+    serviceRoleKey,
+    clientKey,
+  };
 }
 
 function redactDiagnosticText(message?: string): string {
@@ -199,8 +307,11 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
   };
 
   const getAdminClient = () => {
-    const { supabaseUrl, serviceRoleKey } = resolveServerSupabaseEnv();
-    if (!supabaseUrl || !serviceRoleKey) {
+    const { supabaseUrl, urlError, serviceRoleKey } = resolveServerSupabaseEnv();
+    if (urlError || !supabaseUrl) {
+      throw new Error(urlError || 'SUPABASE_URL is not configured');
+    }
+    if (!serviceRoleKey) {
       throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured');
     }
     return createClient(supabaseUrl, serviceRoleKey, {
@@ -213,12 +324,13 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
 
   const verifyToken = async (token: string): Promise<VerifiedTokenIdentity | null> => {
     if (!isServiceRoleConfigured()) {
-      const { supabaseUrl, serviceRoleKey } = resolveServerSupabaseEnv();
+      const { supabaseUrl, urlReason, serviceRoleKey } = resolveServerSupabaseEnv();
       console.warn(
         '[KRYPTRION AccountActivity] SUPABASE_SERVICE_ROLE_KEY or SUPABASE_URL is missing or invalid; token verification skipped.',
         {
           hasSupabaseUrl: Boolean(supabaseUrl),
           hasServiceRoleKey: Boolean(serviceRoleKey),
+          ...(urlReason ? { urlReason } : {}),
         }
       );
       return null;
@@ -289,10 +401,10 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
     email: string,
     password: string
   ): Promise<{ userId?: string; error?: string; status?: number }> => {
-    const { supabaseUrl, clientKey } = resolveServerSupabaseEnv();
-    if (!supabaseUrl || !clientKey || !isSupabaseConfigured(supabaseUrl, clientKey)) {
+    const { supabaseUrl, urlError, clientKey } = resolveServerSupabaseEnv();
+    if (urlError || !supabaseUrl || !clientKey || !isSupabaseConfigured(supabaseUrl, clientKey)) {
       return {
-        error: 'Public Supabase client key is not configured for password verification.',
+        error: urlError || 'Public Supabase client key is not configured for password verification.',
         status: 503,
       };
     }
@@ -420,11 +532,11 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
     expectedUserId: string,
     newPassword: string
   ): Promise<{ success: boolean; error?: string; status?: number }> => {
-    const { supabaseUrl, clientKey } = resolveServerSupabaseEnv();
-    if (!supabaseUrl || !clientKey || !isSupabaseConfigured(supabaseUrl, clientKey)) {
+    const { supabaseUrl, urlError, clientKey } = resolveServerSupabaseEnv();
+    if (urlError || !supabaseUrl || !clientKey || !isSupabaseConfigured(supabaseUrl, clientKey)) {
       return {
         success: false,
-        error: 'Public Supabase client key is not configured for password recovery.',
+        error: urlError || 'Public Supabase client key is not configured for password recovery.',
         status: 503,
       };
     }

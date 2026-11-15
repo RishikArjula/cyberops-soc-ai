@@ -199,8 +199,8 @@ This document provides a comprehensive, verified specification of functional and
 - **Scoping Invariant:** The platform does **not** claim full Sigma standard compatibility. Complex conditions (`1 of selection_*`, regex patterns, modifier expansions like `|endswith` or `|base64offset`) are not yet implemented and are deferred to v2.0.
 
 ### 5.2 Repository Architecture (Dual Persistence Mode)
-- **Live Supabase Repositories:** Active when `VITE_SUPABASE_URL` and valid keys are present, executing real PostgreSQL queries with RLS.
-- **Local In-Memory Repositories:** Active when unconfigured, enabling local evaluation without cloud dependencies.
+- **Live Supabase Repositories:** Active when `VITE_SUPABASE_URL` and valid public keys (`VITE_SUPABASE_ANON_KEY` or `VITE_SUPABASE_PUBLISHABLE_KEY`) are present, executing real PostgreSQL queries with RLS. Backend services (`copilotAuth.ts`, `accountActivityService.ts`) additionally support `SUPABASE_URL` as primary URL with `VITE_SUPABASE_URL` fallback (see [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md)).
+- **Local In-Memory Repositories:** Active in development builds when unconfigured, enabling local evaluation without cloud dependencies; production builds (`import.meta.env.PROD`) fail closed when unconfigured.
 - **Scoping Invariant:** Security Engineer simulations are strictly local in both modes; only SOC Analysts can persist synthetic events.
 
 ---
@@ -241,6 +241,7 @@ This document provides a comprehensive, verified specification of functional and
 - HTTPS / TLS 1.3 encryption in transit for all client-to-server and server-to-upstream communication.
 - Cryptographic JWT verification with role validation on every protected API endpoint.
 - Automated secret scrubbing before AI advisory text is delivered to the client.
+- **Backend Supabase URL Precedence & Fail-Closed Validation:** All backend Supabase services (`src/server/ai/copilotAuth.ts`, `src/server/activity/accountActivityService.ts`) resolve `SUPABASE_URL` first and `VITE_SUPABASE_URL` only as fallback, normalize/validate URLs (rejecting placeholders, non-HTTP(S) schemes, embedded credentials, query strings, and hash fragments), and fail closed without exposing secrets when configuration is invalid or when `SUPABASE_URL` and `VITE_SUPABASE_URL` conflict across project hosts (HTTP `401` on `/api/copilot/*`; HTTP `503` on `/api/account-activity/*`). Full rules are specified in [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md).
 
 ### 8.2 Reliability & Availability
 - Dev server binds to `PORT=3000` with graceful error recovery.

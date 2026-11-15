@@ -1681,6 +1681,157 @@ async function runCopilotBackendTests() {
       await contractServer.close();
     }
 
+    // ---------------------------------------------------------------------------
+    // Group 17: Stage 1I-A Backend Supabase URL Precedence, Normalization & Conflict Guard
+    // ---------------------------------------------------------------------------
+    console.log('\n-- Group 17: Backend Supabase URL Precedence, Normalization & Conflict Guard --');
+    const {
+      resolveCopilotSupabaseUrl,
+      isSupabaseAuthConfigured: checkAuthConfigured,
+      createSupabaseTokenVerifier: buildVerifier,
+    } = await import('../server/ai/copilotAuth');
+
+    const savedCopilotEnv = {
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+      VITE_SUPABASE_PUBLISHABLE_KEY: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    };
+
+    try {
+      const testSecretKey = 'sb_secret_copilot_must_never_leak_987654321';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = testSecretKey;
+      delete process.env.VITE_SUPABASE_ANON_KEY;
+      delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+      // Only SUPABASE_URL configured
+      process.env.SUPABASE_URL = '  https://Primary-Proj.supabase.co/  ';
+      delete process.env.VITE_SUPABASE_URL;
+      const onlyPrimary = resolveCopilotSupabaseUrl();
+      assert(
+        onlyPrimary.ok === true &&
+          onlyPrimary.url === 'https://primary-proj.supabase.co' &&
+          onlyPrimary.source === 'SUPABASE_URL' &&
+          checkAuthConfigured() === true,
+        'Test 179: Only SUPABASE_URL configured resolves normalized URL with SUPABASE_URL source'
+      );
+
+      // Only VITE_SUPABASE_URL configured (fallback)
+      delete process.env.SUPABASE_URL;
+      process.env.VITE_SUPABASE_URL = 'https://Fallback-Proj.supabase.co:443/';
+      const onlyFallback = resolveCopilotSupabaseUrl();
+      assert(
+        onlyFallback.ok === true &&
+          onlyFallback.url === 'https://fallback-proj.supabase.co' &&
+          onlyFallback.source === 'VITE_SUPABASE_URL' &&
+          checkAuthConfigured() === true,
+        'Test 180: Only VITE_SUPABASE_URL configured falls back cleanly and normalizes URL'
+      );
+
+      // Both configured with identical normalized project hosts (SUPABASE_URL wins precedence)
+      process.env.SUPABASE_URL = 'https://shared-proj.supabase.co';
+      process.env.VITE_SUPABASE_URL = '  https://SHARED-PROJ.supabase.co:443///  ';
+      const identicalBoth = resolveCopilotSupabaseUrl();
+      assert(
+        identicalBoth.ok === true &&
+          identicalBoth.url === 'https://shared-proj.supabase.co' &&
+          identicalBoth.source === 'SUPABASE_URL' &&
+          checkAuthConfigured() === true,
+        'Test 181: Both URLs configured with identical normalized hosts resolve cleanly with SUPABASE_URL precedence'
+      );
+
+      // Both configured with different project hosts -> fail closed
+      process.env.SUPABASE_URL = 'https://prod-proj-one.supabase.co';
+      process.env.VITE_SUPABASE_URL = 'https://staging-proj-two.supabase.co';
+      const conflictingHosts = resolveCopilotSupabaseUrl();
+      const conflictVerifier = buildVerifier();
+      const conflictVerifyResult = await conflictVerifier('arbitrary-jwt-token');
+      assert(
+        conflictingHosts.ok === false &&
+          conflictingHosts.reason === 'conflict' &&
+          conflictingHosts.url === undefined &&
+          checkAuthConfigured() === false &&
+          conflictVerifyResult === null,
+        'Test 182: Conflicting SUPABASE_URL and VITE_SUPABASE_URL hosts fail closed without selecting either project'
+      );
+
+      // Port / protocol difference counts as conflict
+      const portConflict = resolveCopilotSupabaseUrl({
+        SUPABASE_URL: 'http://127.0.0.1:54321',
+        VITE_SUPABASE_URL: 'http://127.0.0.1:54322',
+      });
+      const protocolConflict = resolveCopilotSupabaseUrl({
+        SUPABASE_URL: 'https://shared-proj.supabase.co',
+        VITE_SUPABASE_URL: 'http://shared-proj.supabase.co',
+      });
+      assert(
+        portConflict.ok === false &&
+          portConflict.reason === 'conflict' &&
+          protocolConflict.ok === false &&
+          protocolConflict.reason === 'conflict',
+        'Test 183: Port or protocol mismatches between SUPABASE_URL and VITE_SUPABASE_URL fail closed as conflicts'
+      );
+
+      // Missing URL
+      delete process.env.SUPABASE_URL;
+      delete process.env.VITE_SUPABASE_URL;
+      const missingUrls = resolveCopilotSupabaseUrl();
+      assert(
+        missingUrls.ok === false &&
+          missingUrls.reason === 'missing' &&
+          missingUrls.url === undefined &&
+          checkAuthConfigured() === false,
+        'Test 184: Missing SUPABASE_URL and VITE_SUPABASE_URL fails closed'
+      );
+
+      // Invalid URLs (malformed, non-http(s), placeholder, embedded credentials, one valid + one invalid)
+      const malformedUrl = resolveCopilotSupabaseUrl({ SUPABASE_URL: 'not-a-valid-url' });
+      const ftpUrl = resolveCopilotSupabaseUrl({ VITE_SUPABASE_URL: 'ftp://bad.supabase.co' });
+      const placeholderUrl = resolveCopilotSupabaseUrl({ SUPABASE_URL: 'https://your-project-id.supabase.co' });
+      const credentialedUrl = resolveCopilotSupabaseUrl({
+        SUPABASE_URL: 'https://admin:embedded-url-secret-xyz@proj-a.supabase.co',
+        VITE_SUPABASE_URL: 'https://proj-b.supabase.co',
+      });
+      const mixedValidInvalid = resolveCopilotSupabaseUrl({
+        SUPABASE_URL: 'https://proj-a.supabase.co',
+        VITE_SUPABASE_URL: 'invalid-fallback-url',
+      });
+      assert(
+        malformedUrl.ok === false &&
+          malformedUrl.reason === 'invalid' &&
+          ftpUrl.ok === false &&
+          ftpUrl.reason === 'invalid' &&
+          placeholderUrl.ok === false &&
+          placeholderUrl.reason === 'invalid' &&
+          credentialedUrl.ok === false &&
+          credentialedUrl.reason === 'invalid' &&
+          mixedValidInvalid.ok === false &&
+          mixedValidInvalid.reason === 'invalid',
+        'Test 185: Invalid, placeholder, credentialed, or partially invalid URLs fail closed'
+      );
+
+      // Zero secret exposure in errors
+      const combinedErrors = [
+        conflictingHosts.error || '',
+        missingUrls.error || '',
+        malformedUrl.error || '',
+        credentialedUrl.error || '',
+      ].join(' | ');
+      assert(
+        !combinedErrors.includes(testSecretKey) &&
+          !combinedErrors.includes('embedded-url-secret-xyz') &&
+          !combinedErrors.includes('prod-proj-one') &&
+          !combinedErrors.includes('staging-proj-two'),
+        'Test 186: Backend URL resolution error messages never expose secrets, embedded credentials, or raw URLs'
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedCopilotEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
   } catch (err) {
     console.error('Fatal test runner error:', err);
     failed++;

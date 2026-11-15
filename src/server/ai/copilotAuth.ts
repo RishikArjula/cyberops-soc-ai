@@ -53,15 +53,123 @@ export interface SupabaseTokenVerifierDependencies {
  * - Privileged service role key (SUPABASE_SERVICE_ROLE_KEY)
  * - Legacy anon JWT key (VITE_SUPABASE_ANON_KEY)
  * - Modern publishable key (VITE_SUPABASE_PUBLISHABLE_KEY)
- * along with a valid, non-placeholder HTTP/HTTPS Supabase URL (VITE_SUPABASE_URL or SUPABASE_URL).
+ * along with a valid, non-placeholder HTTP/HTTPS Supabase URL (SUPABASE_URL, or VITE_SUPABASE_URL as fallback).
  */
+export interface BackendSupabaseUrlResolution {
+  ok: boolean;
+  url?: string;
+  source?: 'SUPABASE_URL' | 'VITE_SUPABASE_URL';
+  reason?: 'missing' | 'invalid' | 'conflict';
+  error?: string;
+}
+
+function normalizeAndValidateSupabaseUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.toLowerCase().includes('your-project-id')) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  // Reject embedded credentials, query strings, or hash fragments and require a valid hostname.
+  if (!parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return null;
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}`;
+}
+
+/**
+ * Resolves the backend Supabase URL with strict precedence and fail-closed conflict detection:
+ * 1. SUPABASE_URL takes precedence over VITE_SUPABASE_URL.
+ * 2. VITE_SUPABASE_URL is used only as fallback when SUPABASE_URL is unset/empty.
+ * 3. If both are configured and either is invalid or they point to different normalized hosts,
+ *    resolution fails closed without selecting either project or exposing secrets.
+ */
+export function resolveCopilotSupabaseUrl(
+  env: Record<string, string | undefined> = process.env
+): BackendSupabaseUrlResolution {
+  const rawPrimary = env.SUPABASE_URL?.trim() || '';
+  const rawFallback = env.VITE_SUPABASE_URL?.trim() || '';
+
+  if (!rawPrimary && !rawFallback) {
+    return {
+      ok: false,
+      reason: 'missing',
+      error: 'Supabase URL is missing: configure SUPABASE_URL (or VITE_SUPABASE_URL as fallback).',
+    };
+  }
+
+  const normalizedPrimary = rawPrimary ? normalizeAndValidateSupabaseUrl(rawPrimary) : null;
+  const normalizedFallback = rawFallback ? normalizeAndValidateSupabaseUrl(rawFallback) : null;
+
+  if (rawPrimary && !normalizedPrimary) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      error: 'Configured SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (rawFallback && !normalizedFallback) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      error: 'Configured VITE_SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (normalizedPrimary && normalizedFallback) {
+    if (normalizedPrimary !== normalizedFallback) {
+      return {
+        ok: false,
+        reason: 'conflict',
+        error: 'Conflicting Supabase URLs: SUPABASE_URL and VITE_SUPABASE_URL point to different Supabase project hosts.',
+      };
+    }
+    return {
+      ok: true,
+      url: normalizedPrimary,
+      source: 'SUPABASE_URL',
+    };
+  }
+
+  if (normalizedPrimary) {
+    return {
+      ok: true,
+      url: normalizedPrimary,
+      source: 'SUPABASE_URL',
+    };
+  }
+
+  return {
+    ok: true,
+    url: normalizedFallback!,
+    source: 'VITE_SUPABASE_URL',
+  };
+}
+
 export function isSupabaseAuthConfigured(): boolean {
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+  const urlResolution = resolveCopilotSupabaseUrl(process.env);
+  if (!urlResolution.ok || !urlResolution.url) {
+    return false;
+  }
+
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const clientKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
   const supabaseKey = (serviceRoleKey && serviceRoleKey.trim() !== '') ? serviceRoleKey : clientKey;
 
-  return Boolean(supabaseUrl && supabaseKey && isSupabaseConfigured(supabaseUrl, supabaseKey));
+  return Boolean(supabaseKey && isSupabaseConfigured(urlResolution.url, supabaseKey));
 }
 
 /**
@@ -74,7 +182,8 @@ export function isSupabaseAuthConfigured(): boolean {
  * 3. Enforces account_status === 'approved' and authoritative role assignment.
  */
 export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependencies): TokenVerifier {
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+  const urlResolution = resolveCopilotSupabaseUrl(process.env);
+  const supabaseUrl = urlResolution.ok ? urlResolution.url : undefined;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
   const supabaseKey = serviceRoleKey || anonKey;
@@ -100,14 +209,21 @@ export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependen
     token: string,
     isServiceRole: boolean
   ): Promise<{ data: any; error: unknown }> => {
+    if (!supabaseUrl) {
+      return {
+        data: null,
+        error: new Error(urlResolution.error || 'Supabase URL configuration is invalid or missing.'),
+      };
+    }
+
     // If server has service role key, query with privileged server client.
     // Otherwise, execute query with caller's verified JWT so PostgreSQL RLS
     // profiles_select_policy permits the select based on `auth.uid() = id`.
     const queryClient = isServiceRole
-      ? createClient(supabaseUrl!, serviceRoleKey!, {
+      ? createClient(supabaseUrl, serviceRoleKey!, {
           auth: { autoRefreshToken: false, persistSession: false },
         })
-      : createClient(supabaseUrl!, anonKey || supabaseKey!, {
+      : createClient(supabaseUrl, anonKey || supabaseKey!, {
           global: {
             headers: {
               Authorization: `Bearer ${token}`,

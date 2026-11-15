@@ -479,6 +479,7 @@ kryptrion-cyberops-soc/
 ├── tsconfig.json                   # TypeScript compiler configuration
 ├── vite.config.ts                  # Vite + React + Tailwind v4 build configuration
 ├── docs/
+│   ├── ENVIRONMENT_CONFIGURATION.md # Frontend/backend env precedence & fail-closed rules
 │   ├── REQUIREMENTS.md             # Functional, non-functional, and status specification
 │   └── SUPER_ADMIN_BOOTSTRAP.md    # One-time Super Admin bootstrap manual
 ├── scripts/
@@ -629,6 +630,8 @@ COPILOT_MODEL="gemini-3.1-flash-lite"
 ```
 
 > **Security Note:** If `VITE_SUPABASE_URL` is omitted or set to placeholders, the platform automatically starts in **Development Demo Mode** with local in-memory storage, allowing evaluators to explore without external dependencies.
+>
+> For detailed frontend vs. backend variable precedence (`SUPABASE_URL` -> `VITE_SUPABASE_URL`), URL validation, and fail-closed security behavior, see [docs/ENVIRONMENT_CONFIGURATION.md](docs/ENVIRONMENT_CONFIGURATION.md).
 
 ---
 
