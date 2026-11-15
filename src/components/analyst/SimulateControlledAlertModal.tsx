@@ -308,12 +308,12 @@ export const SimulateControlledAlertModal: React.FC<SimulateControlledAlertModal
 
         {/* Generated Operational Alert Preview */}
         {evaluationResult?.simulatedAlert && (
-          <div className="bg-slate-900 border border-slate-800 rounded p-3 space-y-2 text-xs">
+          <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="font-mono text-[11px] font-bold text-slate-300 uppercase">
+              <span className="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
                 Generated Alert Payload (Ready for Persistence)
               </span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950 text-amber-300 border border-amber-800">
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
                 PERSISTENCE AUTHORIZED
               </span>
             </div>
@@ -321,19 +321,19 @@ export const SimulateControlledAlertModal: React.FC<SimulateControlledAlertModal
             <div className="space-y-1 font-mono text-[11px]">
               <div className="flex items-center gap-2">
                 <span className="text-slate-500">ID:</span>
-                <strong className="text-amber-400">{evaluationResult.simulatedAlert.id}</strong>
-                <span className="text-slate-500">•</span>
+                <strong className="text-amber-700 dark:text-amber-400">{evaluationResult.simulatedAlert.id}</strong>
+                <span className="text-slate-400 dark:text-slate-500">•</span>
                 <span className="text-slate-500">Technique:</span>
-                <strong className="text-cyan-400">{evaluationResult.simulatedAlert.mitreTechniqueId}</strong>
-                <span className="text-slate-500">•</span>
+                <strong className="text-cyan-700 dark:text-cyan-400">{evaluationResult.simulatedAlert.mitreTechniqueId}</strong>
+                <span className="text-slate-400 dark:text-slate-500">•</span>
                 <span className="text-slate-500">Severity:</span>
-                <span className="text-rose-400 uppercase font-bold">{evaluationResult.simulatedAlert.severity}</span>
+                <span className="text-rose-600 dark:text-rose-400 uppercase font-bold">{evaluationResult.simulatedAlert.severity}</span>
               </div>
-              <div className="text-slate-200 font-semibold">{evaluationResult.simulatedAlert.title}</div>
-              <p className="text-[11px] text-slate-400 line-clamp-2">{evaluationResult.simulatedAlert.description}</p>
+              <div className="text-slate-900 dark:text-slate-200 font-semibold">{evaluationResult.simulatedAlert.title}</div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">{evaluationResult.simulatedAlert.description}</p>
             </div>
 
-            <div className="text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800/80 flex items-center justify-between">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono pt-1 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
               <span>Provenance: {evaluationResult.simulatedAlert.provenance}</span>
               <span>Target: {evaluationResult.simulatedAlert.hostName}</span>
             </div>

@@ -193,22 +193,22 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
       {/* Header and Provenance Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-emerald-400" />
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               Incident Response Playbook Console
             </h1>
-            <span className="px-2 py-0.5 text-xs font-medium rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
+            <span className="px-2 py-0.5 text-xs font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
               SOP Simulation Engine
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
             Standard Operating Procedures (SOPs), containment simulation checklists, and operator rationale recording.
           </p>
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <ProvenanceBadge
           type="synthetic_demo"
           label="SIMULATION ONLY — ZERO PRODUCTION TOUCH"
@@ -241,7 +241,7 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Playbook Selector */}
         <div className="space-y-3">
-          <h2 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+          <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
             Approved Response SOPs
           </h2>
           <div className="space-y-2">
@@ -256,18 +256,18 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
                   }}
                   className={`p-3.5 rounded-lg border cursor-pointer transition-colors text-xs ${
                     isSelected
-                      ? 'bg-slate-900 border-emerald-500 shadow-sm'
-                      : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                      ? 'bg-emerald-50/50 dark:bg-slate-900 border-emerald-500 shadow-xs'
+                      : 'bg-white dark:bg-slate-950/80 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="font-mono text-[11px] font-bold text-emerald-400">{pb.id}</span>
-                    <span className="font-mono text-[10px] text-blue-400 bg-blue-950/60 px-1 rounded border border-blue-900/60">
+                    <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">{pb.id}</span>
+                    <span className="font-mono text-[10px] text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-1 rounded border border-blue-200 dark:border-blue-900/60">
                       {pb.techniqueId}
                     </span>
                   </div>
-                  <div className="font-semibold text-slate-100">{pb.name}</div>
-                  <div className="text-[11px] text-slate-400 mt-1 line-clamp-2">{pb.description}</div>
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">{pb.name}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{pb.description}</div>
                 </div>
               );
             })}
@@ -276,28 +276,28 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
 
         {/* Right 2 Columns: Selected SOP Details & Execution Form */}
         <div className="lg:col-span-2 space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-5 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-800">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
-                <span className="font-mono text-xs text-emerald-400 font-bold">{activePlaybook.id}</span>
-                <h3 className="text-base font-bold text-slate-100">{activePlaybook.name}</h3>
-                <span className="text-xs text-slate-400">{activePlaybook.threatType}</span>
+                <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400 font-bold">{activePlaybook.id}</span>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{activePlaybook.name}</h3>
+                <span className="text-xs text-slate-500 dark:text-slate-400">{activePlaybook.threatType}</span>
               </div>
-              <span className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs font-mono text-amber-300">
+              <span className="self-start sm:self-auto shrink-0 px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono text-amber-700 dark:text-amber-300">
                 Action: {activePlaybook.recommendedAction}
               </span>
             </div>
 
             {/* Prerequisites */}
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-blue-400" />
+              <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-300 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                 Required Operator Verification Prerequisites:
               </h4>
-              <ul className="space-y-1 text-xs text-slate-300 bg-slate-950/60 p-3 rounded border border-slate-800/80">
+              <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 p-3 rounded border border-slate-200 dark:border-slate-800/80">
                 {activePlaybook.prerequisites.map((p, idx) => (
                   <li key={idx} className="flex items-start gap-2">
-                    <span className="text-blue-400">•</span>
+                    <span className="text-blue-600 dark:text-blue-400">•</span>
                     <span>{p}</span>
                   </li>
                 ))}
@@ -306,15 +306,15 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
 
             {/* Step-by-Step SOP Checklist */}
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-purple-400" />
+              <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-300 flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
                 Playbook Execution Steps:
               </h4>
               <div className="space-y-1.5">
                 {activePlaybook.steps.map((step, idx) => (
                   <div
                     key={idx}
-                    className="p-2.5 bg-slate-950/40 rounded border border-slate-800 text-xs text-slate-200"
+                    className="p-2.5 bg-slate-50 dark:bg-slate-950/40 rounded border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200"
                   >
                     {step}
                   </div>
@@ -324,32 +324,32 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
 
             {/* Verification Guidance */}
             <div className="space-y-1.5">
-              <h4 className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-emerald-400" />
+              <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-300 flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 Containment Verification Guidance:
               </h4>
-              <p className="text-xs text-slate-400 bg-slate-950/30 p-2.5 rounded border border-slate-800/60">
+              <p className="text-xs text-slate-700 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/30 p-2.5 rounded border border-slate-200 dark:border-slate-800/60">
                 {activePlaybook.verificationGuidance}
               </p>
             </div>
 
             {/* Simulation Execution Form */}
-            <form onSubmit={handleExecute} className="pt-4 border-t border-slate-800 space-y-4">
-              <h4 className="text-xs font-bold text-slate-100 flex items-center gap-2">
-                <Play className="w-4 h-4 text-rose-400" />
+            <form onSubmit={handleExecute} className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Play className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                 Execute Containment Simulation
               </h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label htmlFor="playbook-alert-select" className="text-slate-400 block mb-1">
+                  <label htmlFor="playbook-alert-select" className="text-slate-700 dark:text-slate-400 block mb-1">
                     Associate with Active Alert:
                   </label>
                   <select
                     id="playbook-alert-select"
                     value={selectedAlertId}
                     onChange={(e) => handleSelectAlert(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded p-2 focus:outline-none focus:border-emerald-500 font-mono"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-200 text-xs rounded p-2 focus:outline-none focus:border-emerald-500 font-mono"
                   >
                     <option value="">None (Generic Exercise)</option>
                     {alerts.map((a) => (
@@ -361,7 +361,7 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="playbook-target-asset" className="text-slate-400 block mb-1">
+                  <label htmlFor="playbook-target-asset" className="text-slate-700 dark:text-slate-400 block mb-1">
                     Target Asset / Endpoint:
                   </label>
                   <input
@@ -371,13 +371,13 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
                     onChange={(e) => setTargetAsset(e.target.value)}
                     placeholder="e.g. WORKSTATION-01 or 192.168.10.55"
                     required
-                    className="w-full bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded p-2 focus:outline-none focus:border-emerald-500 font-mono"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-200 text-xs rounded p-2 focus:outline-none focus:border-emerald-500 font-mono"
                   />
                 </div>
               </div>
 
               <div>
-                <label htmlFor="playbook-justification" className="text-xs font-medium text-slate-300 block mb-1">
+                <label htmlFor="playbook-justification" className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1">
                   Mandatory Operator Rationale & Justification:
                 </label>
                 <textarea
@@ -387,13 +387,13 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
                   onChange={(e) => setJustification(e.target.value)}
                   placeholder="State the forensic indicators, verified prerequisites, and containment justification..."
                   required
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded p-2.5 focus:outline-none focus:border-emerald-500 placeholder-slate-500"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-200 text-xs rounded p-2.5 focus:outline-none focus:border-emerald-500 placeholder-slate-400 dark:placeholder-slate-500"
                 />
               </div>
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Info className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                   Generates an immutable simulated audit log and IT Ops task.
                 </span>
 
@@ -402,7 +402,7 @@ export const PlaybookConsole: React.FC<PlaybookConsoleProps> = ({
                   variant="primary"
                   size="sm"
                   disabled={!justification.trim() || isExecuting || currentRole !== 'soc_analyst'}
-                  className="text-xs flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white"
+                  className="w-full sm:w-auto justify-center text-xs flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white"
                 >
                   <Play className="w-3.5 h-3.5" />
                   {isExecuting ? 'Recording Simulation...' : `Authorize Simulated ${activePlaybook.recommendedAction}`}

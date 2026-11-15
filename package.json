@@ -10,7 +10,18 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "bootstrap:admin": "tsx scripts/bootstrapAdmin.ts"
+    "bootstrap:admin": "tsx scripts/bootstrapAdmin.ts",
+    "test": "tsx src/test/sanityCheck.ts && tsx src/test/copilotBackendTest.ts && tsx src/test/copilotPhase1AutomaticContextTest.ts && tsx src/test/copilotPhase2RagTest.ts && tsx src/test/publicHeaderScrollTest.ts && tsx src/test/scrollVerificationTest.ts && tsx src/test/scrollIsolationComprehensiveTest.ts && tsx src/test/sidebarBrandingLoadingTest.ts && tsx src/test/profileEditingTest.ts && tsx src/test/avatarManagementTest.ts && tsx src/test/accountSecurityTest.ts && tsx src/test/sessionsAndPreferencesTest.ts && tsx src/test/accountActivityTest.ts",
+    "test:copilot": "tsx src/test/copilotBackendTest.ts && tsx src/test/copilotPhase1AutomaticContextTest.ts && tsx src/test/copilotPhase2RagTest.ts",
+    "test:copilot:phase1": "tsx src/test/copilotPhase1AutomaticContextTest.ts",
+    "test:copilot:phase2": "tsx src/test/copilotPhase2RagTest.ts",
+    "test:auth": "tsx src/test/authAndGovernanceTest.ts",
+    "test:profile": "tsx src/test/profileEditingTest.ts",
+    "test:avatar": "tsx src/test/avatarManagementTest.ts",
+    "test:security": "tsx src/test/accountSecurityTest.ts",
+    "test:sessions": "tsx src/test/sessionsAndPreferencesTest.ts",
+    "test:activity": "tsx src/test/accountActivityTest.ts",
+    "test:theme": "tsx src/test/themeVerificationTest.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

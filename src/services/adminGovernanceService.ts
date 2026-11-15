@@ -16,10 +16,44 @@
  */
 
 import { UserProfile, UserRole, AccountStatus, ROLE_METADATA } from '../types/auth';
+import { AccountActivityStatus } from '../types/accountActivity';
 
 export interface GovernanceValidationResult {
   valid: boolean;
   error?: string;
+}
+
+export type AdminGovernanceAction =
+  | 'approve'
+  | 'reject'
+  | 'change_role'
+  | 'suspend'
+  | 'deactivate'
+  | 'reactivate';
+
+export interface AdminGovernProfileRpcResult {
+  id: string;
+  platform_user_id: string | null;
+  email: string;
+  name: string;
+  role: UserRole | null;
+  account_status: AccountStatus;
+  approved_by: string | null;
+  approved_at: string | null;
+  last_audit_id: string | null;
+  last_login_at: string | null;
+  updated_at: string;
+  governance_action: AdminGovernanceAction;
+}
+
+export type GovernanceActivityCategory = 'account_lifecycle' | 'session' | 'security';
+
+export interface UserGovernanceActivitySummaryItem {
+  id: string;
+  eventType: string;
+  eventCategory: GovernanceActivityCategory;
+  eventStatus: AccountActivityStatus | (string & {});
+  createdAt: string;
 }
 
 export const OPERATIONAL_ROLES: UserRole[] = [
@@ -233,4 +267,138 @@ export function validateDeactivation(
   }
 
   return { valid: true };
+}
+
+/**
+ * Validates whether an administrator can approve a pending user registration with an operational role.
+ */
+export function validateApproval(
+  currentUser: UserProfile,
+  targetUser: UserProfile,
+  assignedRole: UserRole
+): GovernanceValidationResult {
+  // 1. Administrator authority check
+  if (currentUser.role !== 'super_admin' || currentUser.accountStatus !== 'approved') {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Only approved Platform Administrators may approve accounts.',
+    };
+  }
+
+  // 2. Anti-self-approval guard
+  if (currentUser.id === targetUser.id) {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Administrators cannot approve themselves.',
+    };
+  }
+
+  // 3. Account state check (only pending accounts can be approved)
+  if (targetUser.accountStatus !== 'pending') {
+    return {
+      valid: false,
+      error: `Governance State Error: Only pending accounts can be approved (current status: "${targetUser.accountStatus || 'unknown'}").`,
+    };
+  }
+
+  // 4. Anti-privilege-escalation: Super Admin cannot be assigned via client governance
+  if (assignedRole === 'super_admin') {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Super Admin roles cannot be assigned through user governance.',
+    };
+  }
+
+  // 5. Operational roles constraint
+  if (!OPERATIONAL_ROLES.includes(assignedRole)) {
+    return {
+      valid: false,
+      error: `Security Policy Violation: "${assignedRole}" is not a valid operational role.`,
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Validates whether an administrator can reject a pending registration request.
+ */
+export function validateRejection(
+  currentUser: UserProfile,
+  targetUser: UserProfile,
+  allProfiles: UserProfile[]
+): GovernanceValidationResult {
+  // 1. Administrator authority check
+  if (currentUser.role !== 'super_admin' || currentUser.accountStatus !== 'approved') {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Only approved Platform Administrators may reject registration requests.',
+    };
+  }
+
+  // 2. Anti-self-rejection guard
+  if (currentUser.id === targetUser.id) {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Administrators cannot reject or disable their own account.',
+    };
+  }
+
+  // 3. Protect last active Super Admin
+  if (isLastSuperAdmin(targetUser, allProfiles)) {
+    return {
+      valid: false,
+      error: 'Security Policy Violation: Cannot reject or disable the last active Super Admin.',
+    };
+  }
+
+  // 4. Account state check (only pending accounts can be rejected)
+  if (targetUser.accountStatus !== 'pending') {
+    return {
+      valid: false,
+      error: `Governance State Error: Only pending accounts can be rejected (current status: "${targetUser.accountStatus || 'unknown'}").`,
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Safely merges the partial JSONB response from `admin_govern_user_profile` into
+ * an existing `UserProfile`, preserving client fields not returned by the RPC
+ * (`callsign`, `title`, `avatarUrl`, `avatarPath`, `createdAt`) and handling nullable
+ * database fields cleanly.
+ */
+export function applyGovernanceRpcResultToProfile(
+  existing: UserProfile,
+  rpcResult: AdminGovernProfileRpcResult
+): UserProfile {
+  return {
+    ...existing,
+    id: rpcResult.id || existing.id,
+    email: rpcResult.email || existing.email,
+    name: rpcResult.name || existing.name,
+    role: rpcResult.role !== undefined ? (rpcResult.role as UserRole) : existing.role,
+    accountStatus: rpcResult.account_status ?? existing.accountStatus,
+    platformUserId:
+      rpcResult.platform_user_id !== undefined
+        ? rpcResult.platform_user_id
+        : existing.platformUserId,
+    lastLoginAt:
+      rpcResult.last_login_at !== undefined
+        ? rpcResult.last_login_at
+        : existing.lastLoginAt,
+    approvedBy:
+      rpcResult.approved_by !== undefined
+        ? (rpcResult.approved_by ?? undefined)
+        : existing.approvedBy,
+    approvedAt:
+      rpcResult.approved_at !== undefined
+        ? (rpcResult.approved_at ?? undefined)
+        : existing.approvedAt,
+    lastAuditId:
+      rpcResult.last_audit_id !== undefined
+        ? (rpcResult.last_audit_id ?? undefined)
+        : existing.lastAuditId,
+  };
 }

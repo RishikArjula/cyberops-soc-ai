@@ -214,20 +214,20 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
       {/* Header and Provenance Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <AlertOctagon className="w-5 h-5 text-indigo-400" />
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <AlertOctagon className="w-5 h-5 text-indigo-500 dark:text-indigo-400 shrink-0" />
               SOC Analyst Operations Overview
             </h1>
-            <span className="px-2 py-0.5 text-xs font-medium rounded bg-indigo-950 text-indigo-300 border border-indigo-800">
+            <span className="px-2 py-0.5 text-xs font-medium rounded bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950 dark:text-indigo-300 dark:border-indigo-800">
               Tier 1/2 Console
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Aggregated queue status, active threat telemetry breakdown, and triage velocity metrics.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {onRefresh && (
             <Button
               variant="outline"
@@ -264,52 +264,52 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
 
       {/* Top Metric Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">Total Alert Queue</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Alert Queue</span>
             <AlertOctagon className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="text-2xl font-bold text-slate-100 mt-2 font-mono">{metrics.total}</div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-2 font-mono">{metrics.total}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {metrics.status.newAlerts} pending initial review
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-rose-900/40 rounded-lg p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/40 rounded-lg p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-rose-400">Critical / High Alerts</span>
-            <ShieldAlert className="w-4 h-4 text-rose-400" />
+            <span className="text-xs font-medium text-rose-600 dark:text-rose-400">Critical / High Alerts</span>
+            <ShieldAlert className="w-4 h-4 text-rose-500 dark:text-rose-400" />
           </div>
-          <div className="text-2xl font-bold text-rose-300 mt-2 font-mono">
+          <div className="text-2xl font-bold text-rose-700 dark:text-rose-300 mt-2 font-mono">
             {metrics.severity.critical + metrics.severity.high}
           </div>
-          <div className="text-xs text-rose-400/80 mt-1">
+          <div className="text-xs text-rose-600/80 dark:text-rose-400/80 mt-1">
             {metrics.severity.critical} Critical • {metrics.severity.high} High
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-amber-900/40 rounded-lg p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/40 rounded-lg p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-amber-400">In Active Triage</span>
-            <Clock className="w-4 h-4 text-amber-400" />
+            <span className="text-xs font-medium text-amber-600 dark:text-amber-400">In Active Triage</span>
+            <Clock className="w-4 h-4 text-amber-500 dark:text-amber-400" />
           </div>
-          <div className="text-2xl font-bold text-amber-300 mt-2 font-mono">
+          <div className="text-2xl font-bold text-amber-700 dark:text-amber-300 mt-2 font-mono">
             {metrics.status.inTriage}
           </div>
-          <div className="text-xs text-amber-400/80 mt-1">
+          <div className="text-xs text-amber-600/80 dark:text-amber-400/80 mt-1">
             {metrics.status.escalated} escalated to IR
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-emerald-900/40 rounded-lg p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/40 rounded-lg p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-emerald-400">Resolved / Closed</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Resolved / Closed</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-emerald-300 mt-2 font-mono">
+          <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-300 mt-2 font-mono">
             {metrics.status.resolved + metrics.status.falsePositive}
           </div>
-          <div className="text-xs text-emerald-400/80 mt-1">
+          <div className="text-xs text-emerald-600/80 dark:text-emerald-400/80 mt-1">
             {metrics.status.falsePositive} false positive suppressed
           </div>
         </div>
@@ -318,23 +318,23 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
       {/* 24-Hour Alert-Intake Trend & Triage Velocity Section */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left 2 Cols: 24-Hour Alert-Intake Trend Visualization */}
-        <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-lg p-5 shadow-xs">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
-              <div className="flex items-center gap-2">
-                <BarChart2 className="w-4 h-4 text-indigo-400" />
-                <h2 className="text-sm font-semibold text-slate-200">
+              <div className="flex items-center gap-2 flex-wrap">
+                <BarChart2 className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-200">
                   24-Hour Alert-Intake Trend
                 </h2>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                   4h Intervals
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 Distribution of security alerts ingested across the active 24-hour observation window.
               </p>
             </div>
-            <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+            <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
               <span className="inline-block w-2 h-2 rounded-xs bg-rose-500 mr-0.5" /> Critical
               <span className="inline-block w-2 h-2 rounded-xs bg-amber-500 mr-0.5 ml-1" /> High
               <span className="inline-block w-2 h-2 rounded-xs bg-yellow-500 mr-0.5 ml-1" /> Med
@@ -343,26 +343,26 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
           </div>
 
           {/* Window Information Banner */}
-          <div className="p-2.5 bg-slate-950/70 border border-slate-800 rounded mb-4 text-[11px] text-slate-400 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="p-2.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded mb-4 text-[11px] text-slate-600 dark:text-slate-400 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <span className="text-slate-300 font-medium">Observation Window: </span>
-              <span className="font-mono text-slate-300">
+              <span className="text-slate-800 dark:text-slate-300 font-medium">Observation Window: </span>
+              <span className="font-mono text-slate-700 dark:text-slate-300">
                 {new Date(intakeTrend.windowStartIso).toUTCString().slice(5, 22)} UTC
               </span>
-              <span className="mx-1.5 text-slate-600">→</span>
-              <span className="font-mono text-slate-300">
+              <span className="mx-1.5 text-slate-400 dark:text-slate-600">→</span>
+              <span className="font-mono text-slate-700 dark:text-slate-300">
                 {new Date(intakeTrend.windowEndIso).toUTCString().slice(5, 22)} UTC
               </span>
               {intakeTrend.isAnchoredToTelemetry && (
-                <span className="ml-2 text-[10px] text-cyan-400 font-mono">
+                <span className="ml-2 text-[10px] text-cyan-600 dark:text-cyan-400 font-mono">
                   (Anchored to Telemetry Horizon)
                 </span>
               )}
             </div>
-            <div className="shrink-0 text-slate-400 font-mono text-[10px]">
+            <div className="shrink-0 text-slate-500 dark:text-slate-400 font-mono text-[10px]">
               {intakeTrend.totalWithinWindow} in window
               {intakeTrend.invalidTimestampCount > 0 && (
-                <span className="text-amber-400 ml-1.5">
+                <span className="text-amber-600 dark:text-amber-400 ml-1.5">
                   ({intakeTrend.invalidTimestampCount} invalid timestamps)
                 </span>
               )}
@@ -370,14 +370,14 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
           </div>
 
           {!intakeTrend.hasUsableData ? (
-            <div className="py-12 text-center text-slate-500 text-xs italic">
+            <div className="py-12 text-center text-slate-400 dark:text-slate-500 text-xs italic">
               No usable alert timestamp telemetry available in current queue.
             </div>
           ) : (
             <div>
               {/* Responsive SVG / Column Bar Chart */}
               <div
-                className="grid grid-cols-6 gap-2 sm:gap-3 items-end h-44 pt-6 pb-2 px-1 border-b border-slate-800"
+                className="grid grid-cols-6 gap-2 sm:gap-3 items-end h-44 pt-6 pb-2 px-1 border-b border-slate-200 dark:border-slate-800"
                 role="region"
                 aria-label="24-hour alert-intake trend bar chart"
               >
@@ -394,17 +394,17 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                         setSelectedIntervalIndex(isSelected ? null : bucket.index)
                       }
                       className={`group relative flex flex-col items-center justify-end h-full w-full rounded focus:outline-none transition cursor-pointer ${
-                        isSelected ? 'bg-slate-800/60 ring-1 ring-cyan-500/50' : 'hover:bg-slate-800/30'
+                        isSelected ? 'bg-slate-100 dark:bg-slate-800/60 ring-1 ring-cyan-500/50' : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
                       }`}
                       aria-label={`Interval ${bucket.label}: ${bucket.count} alerts`}
                     >
                       {/* Count label atop column */}
-                      <span className="text-[10px] font-mono font-bold text-slate-300 mb-1">
+                      <span className="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300 mb-1">
                         {bucket.count > 0 ? bucket.count : '0'}
                       </span>
 
                       {/* Bar Container */}
-                      <div className="w-full max-w-[42px] bg-slate-950 rounded-t overflow-hidden flex flex-col-reverse justify-start border border-slate-700/60 transition-all">
+                      <div className="w-full max-w-[42px] bg-slate-100 dark:bg-slate-950 rounded-t overflow-hidden flex flex-col-reverse justify-start border border-slate-300 dark:border-slate-700/60 transition-all">
                         <div
                           style={{ height: `${heightPercent}%` }}
                           className="w-full flex flex-col-reverse transition-all duration-300"
@@ -456,13 +456,13 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                             />
                           )}
                           {bucket.count === 0 && (
-                            <div className="w-full h-1 bg-slate-800" />
+                            <div className="w-full h-1 bg-slate-200 dark:bg-slate-800" />
                           )}
                         </div>
                       </div>
 
                       {/* X-Axis Interval Label */}
-                      <span className="mt-2 text-[10px] font-mono text-slate-400 truncate w-full text-center">
+                      <span className="mt-2 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate w-full text-center">
                         {bucket.label}
                       </span>
                     </button>
@@ -472,14 +472,14 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
 
               {/* Selected Interval Detail Panel */}
               {selectedIntervalIndex !== null && (
-                <div className="mt-3 p-3 bg-slate-950 border border-slate-800 rounded-lg text-xs space-y-1.5">
+                <div className="mt-3 p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-200">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
                       Interval Details: {intakeTrend.buckets[selectedIntervalIndex].label} UTC
                     </span>
                     <button
                       onClick={() => setSelectedIntervalIndex(null)}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                      className="text-[10px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                     >
                       Close Details
                     </button>
@@ -536,33 +536,33 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
 
         {/* Right Col: Defensible MTTA & MTTR Triage Velocity Metrics */}
         <div className="space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-5 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 shadow-xs space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-cyan-400" />
-                <h2 className="text-sm font-semibold text-slate-200">
+                <TrendingUp className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-200">
                   Triage Velocity Metrics
                 </h2>
               </div>
-              <span className="text-[10px] font-mono text-slate-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800">
                 Defensible Evaluation
               </span>
             </div>
 
             {/* MTTA Metric Card */}
-            <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-lg space-y-2">
+            <div className="p-3.5 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Timer className="w-3.5 h-3.5 text-blue-400" />
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Timer className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400" />
                   Mean Time to Acknowledge (MTTA)
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-900 text-slate-400 border border-slate-800">
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800">
                   {mttaMetric.unit}
                 </span>
               </div>
 
               <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-slate-100">
+                <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
                   {mttaMetric.formattedValue}
                 </span>
                 <span className="text-[11px] text-slate-500 font-mono">
@@ -570,28 +570,28 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                 </span>
               </div>
 
-              <div className="text-[10px] text-slate-400 leading-relaxed border-t border-slate-900 pt-1.5">
-                <span className="text-slate-300 font-medium">Window:</span> {mttaMetric.measurementWindow}
-                <p className="mt-1 text-slate-500 italic">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-200 dark:border-slate-900 pt-1.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium">Window:</span> {mttaMetric.measurementWindow}
+                <p className="mt-1 text-slate-400 dark:text-slate-500 italic">
                   {mttaMetric.reason}
                 </p>
               </div>
             </div>
 
             {/* MTTR Metric Card */}
-            <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-lg space-y-2">
+            <div className="p-3.5 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
                   Mean Time to Resolve (MTTR)
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-900 text-slate-400 border border-slate-800">
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800">
                   {mttrMetric.unit}
                 </span>
               </div>
 
               <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-slate-100">
+                <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
                   {mttrMetric.formattedValue}
                 </span>
                 <span className="text-[11px] text-slate-500 font-mono">
@@ -599,16 +599,16 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                 </span>
               </div>
 
-              <div className="text-[10px] text-slate-400 leading-relaxed border-t border-slate-900 pt-1.5">
-                <span className="text-slate-300 font-medium">Window:</span> {mttrMetric.measurementWindow}
-                <p className="mt-1 text-slate-500 italic">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-200 dark:border-slate-900 pt-1.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium">Window:</span> {mttrMetric.measurementWindow}
+                <p className="mt-1 text-slate-400 dark:text-slate-500 italic">
                   {mttrMetric.reason}
                 </p>
               </div>
             </div>
 
             {/* Schema Telemetry Note */}
-            <div className="p-2.5 bg-slate-950/50 border border-slate-800/70 rounded text-[10px] text-slate-400 flex items-start gap-1.5">
+            <div className="p-2.5 bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800/70 rounded text-[10px] text-slate-600 dark:text-slate-400 flex items-start gap-1.5">
               <Info className="w-3.5 h-3.5 text-cyan-500 shrink-0 mt-0.5" />
               <span>
                 <strong>Telemetry Integrity Policy:</strong> Elapsed wall-clock time is strictly forbidden as a proxy for MTTR when explicit resolution event timestamps are unpopulated.
@@ -633,17 +633,17 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left 2 Cols: Urgent Attention Queue */}
         <div className="lg:col-span-2 space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-5 shadow-xs">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-400" />
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 shadow-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-500 dark:text-rose-400" />
                 Alerts Requiring Priority Investigation ({metrics.requiresUrgentInvestigation.length})
               </h2>
               <span className="text-xs text-slate-500 font-mono">Unresolved Critical / High</span>
             </div>
 
             {metrics.requiresUrgentInvestigation.length === 0 ? (
-              <div className="py-8 text-center text-slate-500 text-xs italic">
+              <div className="py-8 text-center text-slate-400 dark:text-slate-500 text-xs italic">
                 No unresolved high or critical alerts in the active queue.
               </div>
             ) : (
@@ -651,35 +651,35 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                 {metrics.requiresUrgentInvestigation.map((alert) => (
                   <div
                     key={alert.id}
-                    className="p-3.5 bg-slate-950/70 border border-slate-800/80 hover:border-slate-700 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
+                    className="p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-bold text-slate-300">{alert.id}</span>
+                        <span className="font-mono text-xs font-bold text-slate-700 dark:text-slate-300">{alert.id}</span>
                         <span
                           className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded ${
                             alert.severity === 'critical'
-                              ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                              : 'bg-amber-950 text-amber-300 border border-amber-800'
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
                           }`}
                         >
                           {alert.severity}
                         </span>
-                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                           {alert.status}
                         </span>
                         {alert.mitreTechniqueId && (
-                          <span className="font-mono text-[10px] text-blue-400 bg-blue-950/50 px-1 rounded border border-blue-900/60">
+                          <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 px-1 rounded border border-blue-200 dark:border-blue-900/60">
                             {alert.mitreTechniqueId}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs font-medium text-slate-200 truncate">{alert.title}</p>
-                      <p className="text-[11px] text-slate-400 flex items-center gap-2">
-                        <Server className="w-3 h-3 text-slate-500" />
-                        Host: <span className="font-mono text-slate-300">{alert.hostName}</span>
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">{alert.title}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
+                        <Server className="w-3.5 h-3.5 text-slate-400" />
+                        Host: <span className="font-mono text-slate-700 dark:text-slate-300">{alert.hostName}</span>
                         <span>•</span>
-                        IP: <span className="font-mono text-slate-300">{alert.sourceIp}</span>
+                        IP: <span className="font-mono text-slate-700 dark:text-slate-300">{alert.sourceIp}</span>
                       </p>
                     </div>
 
@@ -701,56 +701,56 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
 
           {/* Severity & Status Breakdown Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 shadow-xs">
-              <h3 className="text-xs font-semibold text-slate-300 mb-3 flex items-center gap-1.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 shadow-xs">
+              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-1.5">
                 <Activity className="w-3.5 h-3.5 text-slate-400" />
                 Severity Distribution
               </h3>
               <div className="space-y-2 text-xs">
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-rose-400 font-medium">Critical</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.severity.critical}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-rose-600 dark:text-rose-400 font-medium">Critical</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.severity.critical}</span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-amber-400 font-medium">High</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.severity.high}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-amber-600 dark:text-amber-400 font-medium">High</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.severity.high}</span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-yellow-400 font-medium">Medium</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.severity.medium}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-yellow-600 dark:text-yellow-400 font-medium">Medium</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.severity.medium}</span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-blue-400 font-medium">Low</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.severity.low}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-blue-600 dark:text-blue-400 font-medium">Low</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.severity.low}</span>
                 </div>
                 <div className="flex justify-between items-center py-1">
-                  <span className="text-slate-400 font-medium">Informational</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.severity.info}</span>
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Informational</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.severity.info}</span>
                 </div>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 shadow-xs">
-              <h3 className="text-xs font-semibold text-slate-300 mb-3 flex items-center gap-1.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 shadow-xs">
+              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
                 Workflow Lifecycle Status
               </h3>
               <div className="space-y-2 text-xs">
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-slate-300">New (Unexamined)</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.status.newAlerts}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-slate-700 dark:text-slate-300">New (Unexamined)</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.status.newAlerts}</span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-blue-300">In Triage (Active)</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.status.inTriage}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-blue-600 dark:text-blue-300">In Triage (Active)</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.status.inTriage}</span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
-                  <span className="text-amber-300">Escalated to IR</span>
-                  <span className="font-mono font-bold text-slate-200">{metrics.status.escalated}</span>
+                <div className="flex justify-between items-center py-1 border-b border-slate-100 dark:border-slate-800/60">
+                  <span className="text-amber-600 dark:text-amber-300">Escalated to IR</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{metrics.status.escalated}</span>
                 </div>
                 <div className="flex justify-between items-center py-1">
-                  <span className="text-emerald-300">Resolved / Closed</span>
-                  <span className="font-mono font-bold text-slate-200">
+                  <span className="text-emerald-600 dark:text-emerald-300">Resolved / Closed</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
                     {metrics.status.resolved + metrics.status.falsePositive}
                   </span>
                 </div>
@@ -761,17 +761,17 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
 
         {/* Right Col: MITRE ATT&CK Technique Frequency & Queue Shortcuts */}
         <div className="space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 shadow-xs">
-            <h3 className="text-xs font-semibold text-slate-200 mb-3 flex items-center gap-2">
-              <Layers className="w-4 h-4 text-blue-400" />
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 shadow-xs">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-200 mb-3 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-500 dark:text-blue-400" />
               MITRE Technique Correlation
             </h3>
-            <p className="text-[11px] text-slate-400 mb-3">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3">
               Distribution of adversary techniques mapped across current active telemetry.
             </p>
 
             {metrics.topTechniques.length === 0 ? (
-              <div className="py-4 text-center text-xs text-slate-500 italic">
+              <div className="py-4 text-center text-xs text-slate-400 dark:text-slate-500 italic">
                 No MITRE techniques mapped in current alerts.
               </div>
             ) : (
@@ -779,13 +779,13 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
                 {metrics.topTechniques.map((item) => (
                   <div
                     key={item.id}
-                    className="p-2.5 bg-slate-950/60 border border-slate-800 rounded flex items-center justify-between text-xs"
+                    className="p-2.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded flex items-center justify-between text-xs"
                   >
                     <div>
-                      <div className="font-mono text-xs font-bold text-blue-300">{item.id}</div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-[180px]">{item.name}</div>
+                      <div className="font-mono text-xs font-bold text-blue-600 dark:text-blue-300">{item.id}</div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate max-w-[180px]">{item.name}</div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-950 text-blue-300 border border-blue-800 font-mono text-xs font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800 font-mono text-xs font-bold">
                       {item.count} {item.count === 1 ? 'alert' : 'alerts'}
                     </span>
                   </div>
@@ -794,12 +794,12 @@ export const AnalystOverviewDashboard: React.FC<AnalystOverviewDashboardProps> =
             )}
           </div>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 space-y-3 shadow-xs">
-            <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 shadow-xs">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-200 flex items-center gap-1.5">
               <Info className="w-4 h-4 text-slate-400" />
               Operational Protocol Notice
             </h3>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               SOC Analysts evaluate alert evidence deterministically, document forensic hypotheses in immutable analyst notes, and authorize simulated containment actions per approved SOPs.
             </p>
             <Button

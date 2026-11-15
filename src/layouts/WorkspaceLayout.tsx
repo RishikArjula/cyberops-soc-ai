@@ -32,6 +32,8 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
   children,
 }) => {
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
   // Derive default context type from the active workspace view
   const defaultContextType = useMemo((): CopilotContextType => {
@@ -50,31 +52,63 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
     }
   }, [currentView]);
 
+  // Reference to the main workspace scroll container for scroll isolation
+  const mainScrollRef = React.useRef<HTMLElement>(null);
+
+  // Helper to force scroll position reset
+  const resetMainScroll = React.useCallback(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  // Isolate page scroll: reset workspace view scroll position to top on every view navigation or role change
+  React.useEffect(() => {
+    resetMainScroll();
+  }, [currentView, currentUser?.role, resetMainScroll]);
+
+  const handleViewChange = React.useCallback(
+    (view: WorkspaceView) => {
+      resetMainScroll();
+      onViewChange(view);
+    },
+    [onViewChange, resetMainScroll]
+  );
+
   return (
-    <div className="min-h-screen bg-slate-100/80 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-150">
-      {/* Storage Architecture Limitation Banner */}
-      <StorageNoticeBanner />
+    <div className="h-screen bg-[#F4F6FB] dark:bg-[#070914] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-150 overflow-hidden">
+      {/* Storage Architecture Error Alert Banner (Only displayed on actual connection failure) */}
+      <StorageNoticeBanner showErrorOnly={true} />
 
       {/* Operational SOC Header */}
       <AppHeader
         alertCount={alertCount}
         criticalCount={criticalCount}
         onExitToPublic={onExitToPublic}
-        onNavigateToProfile={() => onViewChange('profile')}
+        onNavigateToProfile={() => handleViewChange('profile')}
+        onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
 
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         {/* Role-Scoped Sidebar */}
         <AppSidebar
           currentView={currentView}
-          onViewChange={onViewChange}
+          onViewChange={handleViewChange}
           currentUser={currentUser}
           alertCount={alertCount}
           taskCount={taskCount}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+          isMobileOpen={isMobileSidebarOpen}
+          onCloseMobile={() => setIsMobileSidebarOpen(false)}
         />
 
         {/* Main Workspace Body */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50/50 dark:bg-slate-950/70">
+        <main
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 bg-slate-50/60 dark:bg-[#070914]/80"
+        >
           <div className="max-w-7xl mx-auto space-y-6">{children}</div>
         </main>
       </div>

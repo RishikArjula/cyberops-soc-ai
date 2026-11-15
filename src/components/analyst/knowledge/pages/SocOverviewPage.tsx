@@ -150,23 +150,23 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
   return (
     <div className="space-y-6">
       {/* 1. Header & Verification Status */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold text-slate-100 font-heading">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 font-heading">
               SOC Knowledge & Detection Engineering Posture
             </h2>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded font-bold bg-cyan-950 text-cyan-300 border border-cyan-800">
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded font-bold bg-cyan-50 text-cyan-700 border border-cyan-200 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-800">
               {records.length} Active Records
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Cross-dimensional analysis across MITRE ATT&CK tactics, detection blueprints, SIEM analytics, and telemetry sources.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Sparkles className="w-4 h-4 text-cyan-400" />
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <Sparkles className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
           <span>Click any bar to toggle cross-filters</span>
         </div>
       </div>
@@ -176,145 +176,145 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
         {/* KPI 1: Techniques */}
         <div
           onClick={() => onNavigateTab('mitre_explorer')}
-          className="p-4 bg-slate-900 border border-slate-800 hover:border-indigo-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
+          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && onNavigateTab('mitre_explorer')}
           aria-label={`Distinct Techniques: ${kpis.distinctTechniques}. Click to open MITRE ATT&CK Explorer.`}
         >
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-semibold text-slate-300 group-hover:text-indigo-300 transition-colors">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
               Techniques
             </span>
-            <ShieldCheck className="w-4 h-4 text-indigo-400 group-hover:scale-110 transition-transform" />
+            <ShieldCheck className="w-4 h-4 text-indigo-500 dark:text-indigo-400 group-hover:scale-110 transition-transform" />
           </div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
               {kpis.distinctTechniques}
             </span>
-            <span className="text-[11px] font-mono text-slate-500">
+            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               / {totalKpis.distinctTechniques}
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-between">
             <span>ATT&CK Techniques</span>
-            <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-indigo-400 transition-colors" />
+            <ArrowRight className="w-3 h-3 text-slate-400 dark:text-slate-500 group-hover:text-indigo-500 dark:group-hover:text-indigo-400 transition-colors" />
           </p>
         </div>
 
         {/* KPI 2: Tactics */}
         <div
           onClick={() => onNavigateTab('mitre_explorer')}
-          className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
+          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && onNavigateTab('mitre_explorer')}
           aria-label={`Distinct Tactics: ${kpis.distinctTactics}.`}
         >
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-semibold text-slate-300 group-hover:text-blue-300 transition-colors">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 group-hover:text-blue-600 dark:group-hover:text-blue-300 transition-colors">
               Tactics
             </span>
-            <Layers className="w-4 h-4 text-blue-400 group-hover:scale-110 transition-transform" />
+            <Layers className="w-4 h-4 text-blue-500 dark:text-blue-400 group-hover:scale-110 transition-transform" />
           </div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
               {kpis.distinctTactics}
             </span>
-            <span className="text-[11px] font-mono text-slate-500">
+            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               / {totalKpis.distinctTactics}
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-between">
             <span>Enterprise Tactics</span>
-            <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-blue-400 transition-colors" />
+            <ArrowRight className="w-3 h-3 text-slate-400 dark:text-slate-500 group-hover:text-blue-500 dark:group-hover:text-blue-400 transition-colors" />
           </p>
         </div>
 
         {/* KPI 3: Detection Strategies */}
         <div
           onClick={() => onNavigateTab('strategies')}
-          className="p-4 bg-slate-900 border border-slate-800 hover:border-cyan-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
+          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && onNavigateTab('strategies')}
           aria-label={`Distinct Detection Strategies: ${kpis.distinctDetectionStrategies}. Click to open Detection Strategy Analytics.`}
         >
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-semibold text-slate-300 group-hover:text-cyan-300 transition-colors">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 group-hover:text-cyan-600 dark:group-hover:text-cyan-300 transition-colors">
               Strategies
             </span>
-            <FileCode className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
+            <FileCode className="w-4 h-4 text-cyan-500 dark:text-cyan-400 group-hover:scale-110 transition-transform" />
           </div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
               {kpis.distinctDetectionStrategies}
             </span>
-            <span className="text-[11px] font-mono text-slate-500">
+            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               / {totalKpis.distinctDetectionStrategies}
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-between">
             <span>Detection Blueprints</span>
-            <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-cyan-400 transition-colors" />
+            <ArrowRight className="w-3 h-3 text-slate-400 dark:text-slate-500 group-hover:text-cyan-500 dark:group-hover:text-cyan-400 transition-colors" />
           </p>
         </div>
 
         {/* KPI 4: Analytics */}
         <div
           onClick={() => onNavigateTab('analytics')}
-          className="p-4 bg-slate-900 border border-slate-800 hover:border-emerald-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
+          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && onNavigateTab('analytics')}
           aria-label={`Distinct Analytics: ${kpis.distinctAnalytics}. Click to open Analytic Analytics.`}
         >
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-semibold text-slate-300 group-hover:text-emerald-300 transition-colors">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 group-hover:text-emerald-600 dark:group-hover:text-emerald-300 transition-colors">
               Analytics
             </span>
-            <TrendingUp className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
+            <TrendingUp className="w-4 h-4 text-emerald-500 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
           </div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
               {kpis.distinctAnalytics}
             </span>
-            <span className="text-[11px] font-mono text-slate-500">
+            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               / {totalKpis.distinctAnalytics}
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-between">
             <span>SIEM/EDR Rules</span>
-            <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-emerald-400 transition-colors" />
+            <ArrowRight className="w-3 h-3 text-slate-400 dark:text-slate-500 group-hover:text-emerald-500 dark:group-hover:text-emerald-400 transition-colors" />
           </p>
         </div>
 
         {/* KPI 5: Log Sources */}
         <div
           onClick={() => onNavigateTab('log_sources')}
-          className="p-4 bg-slate-900 border border-slate-800 hover:border-amber-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
+          className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-600/70 rounded-xl shadow-xs transition-all cursor-pointer group"
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && onNavigateTab('log_sources')}
           aria-label={`Distinct Log Sources: ${kpis.distinctLogSources}. Click to open Log Source Analytics.`}
         >
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-semibold text-slate-300 group-hover:text-amber-300 transition-colors">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 group-hover:text-amber-600 dark:group-hover:text-amber-300 transition-colors">
               Log Sources
             </span>
-            <Server className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform" />
+            <Server className="w-4 h-4 text-amber-500 dark:text-amber-400 group-hover:scale-110 transition-transform" />
           </div>
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
               {kpis.distinctLogSources}
             </span>
-            <span className="text-[11px] font-mono text-slate-500">
+            <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               / {totalKpis.distinctLogSources}
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-between">
             <span>Telemetry Feeds</span>
-            <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-amber-400 transition-colors" />
+            <ArrowRight className="w-3 h-3 text-slate-400 dark:text-slate-500 group-hover:text-amber-500 dark:group-hover:text-amber-400 transition-colors" />
           </p>
         </div>
       </div>
@@ -374,36 +374,36 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
       </div>
 
       {/* 5. Searchable Data Table: Filtered Cataloged Techniques */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xs">
-        <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 flex-wrap">
               Cataloged Techniques & Detection Mappings
-              <span className="text-xs font-mono font-normal text-indigo-300 bg-indigo-950 px-2 py-0.5 rounded border border-indigo-800">
+              <span className="text-xs font-mono font-normal text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800">
                 {filteredTechniques.length} of {allTechniques.length} Techniques
               </span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Verified ATT&CK techniques reflecting active cross-filters. Click any row to inspect deep technique metadata.
             </p>
           </div>
 
-          <div className="relative min-w-[240px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[240px] min-w-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={tableSearch}
               onChange={(e) => setTableSearch(e.target.value)}
               placeholder="Search in techniques table..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[540px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-slate-950/60 border-b border-slate-800 text-[11px] font-mono text-slate-400 uppercase tracking-wider">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                 <th scope="col" className="p-3 font-semibold">ATT&CK ID</th>
                 <th scope="col" className="p-3 font-semibold">Technique Name</th>
                 <th scope="col" className="p-3 font-semibold">Tactics</th>
@@ -413,7 +413,7 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
                 <th scope="col" className="p-3 font-semibold text-right">Inspect</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
               {filteredTechniques.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-slate-500">
@@ -425,12 +425,12 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
                   <tr
                     key={tech.id}
                     onClick={() => onSelectTechniqueId && onSelectTechniqueId(tech.id)}
-                    className="hover:bg-slate-800/40 transition-colors cursor-pointer group"
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer group"
                   >
-                    <td className="p-3 font-mono font-bold text-indigo-400 group-hover:text-indigo-300">
+                    <td className="p-3 font-mono font-bold text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-500 dark:group-hover:text-indigo-300">
                       {tech.id}
                     </td>
-                    <td className="p-3 font-medium text-slate-200 group-hover:text-slate-100 max-w-[200px] truncate">
+                    <td className="p-3 font-medium text-slate-800 dark:text-slate-200 group-hover:text-slate-900 dark:group-hover:text-slate-100 max-w-[200px] truncate">
                       {tech.name}
                     </td>
                     <td className="p-3">
@@ -438,28 +438,28 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
                         {tech.tactics.slice(0, 2).map((tac) => (
                           <span
                             key={tac}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-slate-300 border border-slate-800"
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800"
                           >
                             {tac}
                           </span>
                         ))}
                         {tech.tactics.length > 2 && (
-                          <span className="text-[10px] text-slate-500 self-center">
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500 self-center">
                             +{tech.tactics.length - 2}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="p-3 text-slate-400 max-w-[140px] truncate">
+                    <td className="p-3 text-slate-500 dark:text-slate-400 max-w-[140px] truncate">
                       {tech.platforms.join(', ') || 'Enterprise'}
                     </td>
                     <td className="p-3">
-                      <span className="font-mono text-cyan-400 font-semibold">
+                      <span className="font-mono text-cyan-600 dark:text-cyan-400 font-semibold">
                         {tech.detectionStrategyIds.length}
                       </span>
                     </td>
                     <td className="p-3">
-                      <span className="font-mono text-amber-400 font-semibold">
+                      <span className="font-mono text-amber-600 dark:text-amber-400 font-semibold">
                         {tech.logSources.length}
                       </span>
                     </td>
@@ -470,7 +470,7 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
                           e.stopPropagation();
                           if (onSelectTechniqueId) onSelectTechniqueId(tech.id);
                         }}
-                        className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-indigo-300 transition-colors"
+                        className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
                         title="View Technique Details"
                       >
                         <Eye className="w-3.5 h-3.5" />
@@ -484,7 +484,7 @@ export const SocOverviewPage: React.FC<SocOverviewPageProps> = ({
         </div>
 
         {filteredTechniques.length > 20 && (
-          <div className="p-3 bg-slate-950/40 border-t border-slate-800 text-[11px] text-center text-slate-400">
+          <div className="p-3 bg-slate-50 dark:bg-slate-950/40 border-t border-slate-200 dark:border-slate-800 text-[11px] text-center text-slate-500 dark:text-slate-400">
             Showing first 20 of {filteredTechniques.length} techniques. Use table search or filters to narrow.
           </div>
         )}

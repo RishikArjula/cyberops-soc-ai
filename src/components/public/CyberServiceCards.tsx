@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Cpu, Layers, ShieldAlert, Activity, ArrowRight, CheckCircle2, Clock } from 'lucide-react';
+import { Cpu, Layers, ShieldAlert, Activity, ArrowRight, CheckCircle2, Clock, ClipboardList } from 'lucide-react';
 
 export interface ServiceCardData {
   id: string;
@@ -61,18 +61,18 @@ export const SERVICE_CARDS: ServiceCardData[] = [
     operationalNotice: 'Prototype only: containment proposals do not execute live firewall or network commands.',
   },
   {
-    id: 'telemetry',
-    title: 'Network Telemetry & Audit',
-    category: 'FLOW TELEMETRY',
+    id: 'recovery',
+    title: 'Incident Recovery Tasks',
+    category: 'REMEDIATION WORKFLOW',
     status: 'implemented',
-    statusLabel: 'Implemented Synthetic Flow Parser',
-    icon: Activity,
+    statusLabel: 'Implemented Recovery Queue',
+    icon: ClipboardList,
     description:
-      'Inspects synthetic network flows modeled on the CIC-IDS2017 schema, analyzing socket pairs, packet volume anomalies, and TCP flag patterns.',
+      'Coordinates authorized containment procedures, endpoint isolation, and credential resets with structured operator verification.',
     bulletPoints: [
-      'Synthetic socket pair mapping (IP, Port, Protocol)',
-      'Forward/backward packet inter-arrival distributions',
-      'Tamper-evident in-memory operational audit trail',
+      'Structured containment checklist verification',
+      'Dual-path sign-off with operator callsign tracking',
+      'Immutable audit logging (zero live network disruption)',
     ],
   },
 ];

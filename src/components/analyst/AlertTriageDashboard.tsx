@@ -350,6 +350,12 @@ export const AlertTriageDashboard: React.FC<AlertTriageDashboardProps> = ({
             {alerts.length > 0 && alerts.some((a) => a.isSynthetic && !a.provenance?.includes('PostgreSQL')) && (
               <ProvenanceBadge type="synthetic_demo" label="DEMO ALERTS" />
             )}
+            {isLoading && alerts.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tracking-wide bg-blue-50 text-blue-700 border border-blue-200 dark:bg-cyan-950/70 dark:text-cyan-300 dark:border-cyan-800/80 animate-pulse">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin text-blue-600 dark:text-cyan-400" />
+                <span>SYNCING QUEUE...</span>
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Real-time security alert queue with multi-alert batch triage, deterministic evaluation, and MITRE ATT&CK correlation.
@@ -691,10 +697,10 @@ export const AlertTriageDashboard: React.FC<AlertTriageDashboardProps> = ({
 
       {/* Alerts Table / List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden shadow-xs">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 tracking-wider">
+        <div className="max-h-[600px] overflow-y-auto overflow-x-auto">
+          <table className="w-full min-w-[850px] text-left text-xs border-collapse">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 shadow-[inset_0_-1px_0_0_#e2e8f0] dark:shadow-[inset_0_-1px_0_0_#1e293b]">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 tracking-wider">
                 {/* Select All Checkbox */}
                 <th className="py-2.5 px-3 w-8 text-center">
                   <button
@@ -720,17 +726,48 @@ export const AlertTriageDashboard: React.FC<AlertTriageDashboardProps> = ({
                 <th className="py-2.5 px-3">MITRE ATT&CK (attack_id)</th>
                 <th className="py-2.5 px-3">Status</th>
                 <th className="py-2.5 px-3 text-center" title="Confidence Score">Confidence</th>
-                <th className="py-2.5 px-3 text-right">Action</th>
+                <th className="py-2.5 px-3 text-right min-w-[110px]">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 font-sans">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500 italic text-xs">
-                    <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-2 text-cyan-400" />
-                    Loading operational alert queue from database...
-                  </td>
-                </tr>
+              {isLoading && alerts.length === 0 ? (
+                Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={`alert-skeleton-${idx}`} className="animate-pulse">
+                    <td className="py-3 px-3 text-center">
+                      <div className="w-3.5 h-3.5 bg-slate-200 dark:bg-slate-800 rounded mx-auto" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-16 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="space-y-1">
+                        <div className="h-3.5 w-44 bg-slate-200 dark:bg-slate-800 rounded" />
+                        <div className="h-2.5 w-32 bg-slate-200 dark:bg-slate-800/60 rounded" />
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="space-y-1">
+                        <div className="h-3.5 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                        <div className="h-2.5 w-16 bg-slate-200 dark:bg-slate-800/60 rounded" />
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-20 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-16 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      <div className="h-4 w-10 bg-slate-200 dark:bg-slate-800 rounded mx-auto" />
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="h-6 w-18 bg-slate-200 dark:bg-slate-800 rounded ml-auto" />
+                    </td>
+                  </tr>
+                ))
               ) : filteredAlerts.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-slate-500 italic text-xs">
@@ -743,7 +780,7 @@ export const AlertTriageDashboard: React.FC<AlertTriageDashboardProps> = ({
                       </div>
                     ) : alerts.length === 0 ? (
                       <div className="py-4 space-y-2.5 max-w-md mx-auto">
-                        <p>The operational alert queue is currently empty. No alerts recorded in public.alerts.</p>
+                        <p>The operational alert queue is currently empty. No alerts recorded in the operational alert ledger.</p>
                         {currentUser?.role === 'soc_analyst' && onSimulateAlert && (
                           <Button
                             size="xs"

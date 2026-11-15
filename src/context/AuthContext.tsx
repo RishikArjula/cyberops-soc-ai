@@ -1,5 +1,27 @@
 import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
-import { UserProfile, UserRole, DEMO_PERSONAS } from '../types/auth';
+import {
+  UserProfile,
+  UserRole,
+  DEMO_PERSONAS,
+  UpdateProfileInput,
+  UpdateProfileResult,
+  AvatarUploadResult,
+  AvatarRemoveResult,
+  ChangePasswordResult,
+  SessionMetadata,
+  SessionActionResult,
+  validateProfileInput,
+  validatePasswordStrength,
+} from '../types/auth';
+import {
+  AVATAR_SIGNED_URL_EXPIRY_SECONDS,
+  AVATAR_REFRESH_INTERVAL_MS,
+  validateAvatarFile,
+  constructAvatarPath,
+  createAvatarSignedUrl,
+  uploadAvatarObject,
+  deleteAvatarObject,
+} from '../services/avatarStorageService';
 import {
   supabase,
   isSupabaseConfigured,
@@ -38,8 +60,15 @@ export interface AuthContextType {
   register: (email: string, password: string, fullName: string) => Promise<RegisterResult>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   updatePassword: (newPassword: string) => Promise<PasswordResetResult>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<ChangePasswordResult>;
+  updateProfile: (input: UpdateProfileInput) => Promise<UpdateProfileResult>;
+  uploadAvatar: (file: File) => Promise<AvatarUploadResult>;
+  removeAvatar: () => Promise<AvatarRemoveResult>;
   isPasswordRecovery: boolean;
   setIsPasswordRecovery: (val: boolean) => void;
+  sessionMetadata: SessionMetadata | null;
+  signOutOtherSessions: () => Promise<SessionActionResult>;
+  signOutAllSessions: () => Promise<void>;
   logout: () => Promise<void>;
   switchRoleDemo: (role: UserRole) => void;
   rememberMe: boolean;
@@ -70,6 +99,195 @@ export function getCanonicalRedirectUrl(route: string): string | undefined {
   return `${baseOrigin}/#${cleanRoute}`;
 }
 
+export const ACCOUNT_ACTIVITY_REQUEST_TIMEOUT_MS = 5000;
+
+export interface AccountActivityApiResponse {
+  ok: boolean;
+  status: number;
+  code?: string;
+  error?: string;
+  accountStatus?: string;
+  activityRecorded?: boolean;
+  duplicate?: boolean;
+  timedOut?: boolean;
+}
+
+/**
+ * Calls server-side /api/account-activity endpoints using the caller's Bearer token.
+ * Fails gracefully with code='ACTIVITY_SERVICE_UNCONFIGURED' (503) or 'ENDPOINT_UNREACHABLE'
+ * so existing client Supabase Auth flows continue operating in partial dev setups without
+ * fabricating unverified activity records.
+ */
+export async function callAccountActivityEndpoint(
+  endpointPath: string,
+  accessToken: string | undefined,
+  body?: Record<string, unknown>,
+  options?: { timeoutMs?: number; baseUrl?: string }
+): Promise<AccountActivityApiResponse> {
+  if (!accessToken || typeof fetch !== 'function') {
+    return {
+      ok: false,
+      status: 0,
+      code: 'ENDPOINT_UNREACHABLE',
+      activityRecorded: false,
+    };
+  }
+
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : ACCOUNT_ACTIVITY_REQUEST_TIMEOUT_MS;
+  const baseUrl = options?.baseUrl || '/api/account-activity';
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const response = await fetch(`${baseUrl}${endpointPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(body ?? {}),
+      signal: controller?.signal,
+    });
+
+    let payload: any = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+
+    if (response.status === 404) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'ENDPOINT_UNREACHABLE',
+        activityRecorded: false,
+      };
+    }
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      code: typeof payload?.code === 'string' ? payload.code : undefined,
+      error: typeof payload?.error === 'string' ? payload.error : undefined,
+      accountStatus: typeof payload?.accountStatus === 'string' ? payload.accountStatus : undefined,
+      activityRecorded:
+        typeof payload?.activityRecorded === 'boolean' ? payload.activityRecorded : undefined,
+      duplicate: typeof payload?.duplicate === 'boolean' ? payload.duplicate : undefined,
+    };
+  } catch (err) {
+    const isAbortTimeout =
+      err instanceof Error &&
+      (err.name === 'AbortError' || err.message.toLowerCase().includes('aborted'));
+    return {
+      ok: false,
+      status: 0,
+      code: 'ENDPOINT_UNREACHABLE',
+      timedOut: isAbortTimeout || undefined,
+      activityRecorded: false,
+    };
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
+/**
+ * Dispatches verified login activity recording to /api/account-activity/sessions/login
+ * and inspects non-OK responses, HTTP 200 with activityRecorded=false, network errors,
+ * and timeouts without leaking tokens or blocking user authentication.
+ */
+export async function recordLoginActivity(
+  accessToken: string | undefined,
+  options?: { timeoutMs?: number; baseUrl?: string }
+): Promise<AccountActivityApiResponse> {
+  const endpoint = '/api/account-activity/sessions/login';
+
+  if (!accessToken) {
+    console.warn('[KRYPTRION Auth] Login activity skipped: missing session access token.', {
+      endpoint,
+      activityRecorded: false,
+    });
+    return {
+      ok: false,
+      status: 0,
+      code: 'ENDPOINT_UNREACHABLE',
+      activityRecorded: false,
+    };
+  }
+
+  try {
+    const res = await callAccountActivityEndpoint('/sessions/login', accessToken, undefined, options);
+
+    if (res.timedOut) {
+      console.warn('[KRYPTRION Auth] Login activity request timed out; authentication continues.', {
+        endpoint,
+        status: res.status,
+        code: res.code ?? 'ENDPOINT_UNREACHABLE',
+        timedOut: true,
+        activityRecorded: false,
+      });
+    } else if (!res.ok) {
+      console.warn(
+        '[KRYPTRION Auth] Login activity endpoint returned non-OK response; authentication continues.',
+        {
+          endpoint,
+          status: res.status,
+          code: res.code ?? null,
+          activityRecorded: res.activityRecorded ?? false,
+        }
+      );
+    } else if (res.activityRecorded !== true) {
+      console.warn(
+        '[KRYPTRION Auth] Login activity endpoint returned HTTP 200 without recording event; authentication continues.',
+        {
+          endpoint,
+          status: res.status,
+          activityRecorded: Boolean(res.activityRecorded),
+        }
+      );
+    }
+
+    return res;
+  } catch (err) {
+    console.warn(
+      '[KRYPTRION Auth] Login activity dispatch threw an unexpected error; authentication continues.',
+      {
+        endpoint,
+        errorName: err instanceof Error ? err.name : 'UnknownError',
+        activityRecorded: false,
+      }
+    );
+    return {
+      ok: false,
+      status: 0,
+      code: 'ENDPOINT_UNREACHABLE',
+      activityRecorded: false,
+    };
+  }
+}
+
+export async function finalizeLoginWithActivity(params: {
+  accessToken?: string;
+  onAuthenticated: () => void;
+  timeoutMs?: number;
+  baseUrl?: string;
+}): Promise<LoginResult> {
+  params.onAuthenticated();
+  if (params.accessToken) {
+    await recordLoginActivity(params.accessToken, {
+      timeoutMs: params.timeoutMs,
+      baseUrl: params.baseUrl,
+    });
+  }
+  return { success: true };
+}
+
 function safeStoreDemo(profile: UserProfile | null, rememberMe?: boolean): void {
   if (typeof window === 'undefined') return;
   try {
@@ -79,12 +297,15 @@ function safeStoreDemo(profile: UserProfile | null, rememberMe?: boolean): void 
       return;
     }
 
+    // Security invariant: never persist temporary signed URLs or in-memory blob URLs in web storage
+    const { avatarUrl: _omit, ...safeProfile } = profile;
+
     const mode = rememberMe !== undefined ? (rememberMe ? 'local' : 'session') : getStorageMode();
     if (mode === 'session') {
-      window.sessionStorage?.setItem(AUTH_STORAGE_KEY, JSON.stringify(profile));
+      window.sessionStorage?.setItem(AUTH_STORAGE_KEY, JSON.stringify(safeProfile));
       window.localStorage?.removeItem(AUTH_STORAGE_KEY);
     } else {
-      window.localStorage?.setItem(AUTH_STORAGE_KEY, JSON.stringify(profile));
+      window.localStorage?.setItem(AUTH_STORAGE_KEY, JSON.stringify(safeProfile));
       window.sessionStorage?.removeItem(AUTH_STORAGE_KEY);
     }
   } catch {
@@ -140,18 +361,393 @@ function getInitialUser(): UserProfile | null {
   return null;
 }
 
+export interface SessionSignOutClient {
+  signOut: (options?: { scope?: 'global' | 'local' | 'others' }) => Promise<{ error: any }>;
+}
+
+/**
+ * Converts a Supabase UNIX-epoch expires_at timestamp (seconds) to an ISO-8601 string
+ * only when genuinely present and finite.
+ */
+export function extractSessionExpiresAtIso(expiresAtUnix?: number | null): string | undefined {
+  if (typeof expiresAtUnix === 'number' && Number.isFinite(expiresAtUnix) && expiresAtUnix > 0) {
+    return new Date(expiresAtUnix * 1000).toISOString();
+  }
+  return undefined;
+}
+
+/**
+ * Builds safe, token-free session metadata for UI inspection.
+ * Never includes access tokens, refresh tokens, passwords, or fabricated device/IP data.
+ */
+export function buildSessionMetadata(params: {
+  currentUser: UserProfile | null;
+  isLiveConfigured: boolean;
+  persistenceMode: StorageMode;
+  sessionExpiresAt?: string;
+}): SessionMetadata | null {
+  const { currentUser, isLiveConfigured, persistenceMode, sessionExpiresAt } = params;
+  if (!currentUser) return null;
+
+  return {
+    mode: isLiveConfigured ? 'live_supabase' : 'offline_demo',
+    persistenceMode,
+    expiresAt: isLiveConfigured ? sessionExpiresAt : undefined,
+    userId: currentUser.id,
+    userEmail: currentUser.email,
+  };
+}
+
+export function sanitizeSessionActionError(error: unknown): string {
+  const rawMsg = (
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '')
+      : String(error ?? '')
+  ).toLowerCase();
+
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : undefined;
+
+  if (status === 429 || rawMsg.includes('rate limit') || rawMsg.includes('too many requests')) {
+    return 'Too many session management requests. Please wait a few moments and try again.';
+  }
+
+  if (
+    rawMsg.includes('failed to fetch') ||
+    rawMsg.includes('network') ||
+    rawMsg.includes('timeout') ||
+    rawMsg.includes('fetch')
+  ) {
+    return 'Unable to reach the authentication service. Remote sessions could not be verified or revoked.';
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    rawMsg.includes('jwt') ||
+    rawMsg.includes('session') ||
+    rawMsg.includes('not authenticated')
+  ) {
+    return 'Your authentication session has expired or is invalid. Please sign in again.';
+  }
+
+  return 'Unable to revoke other active sessions. Please try again.';
+}
+
+/**
+ * Revokes all OTHER active sessions for the authenticated user via Supabase Auth scope: 'others'
+ * while preserving the current browser session. Fails honestly in offline demo mode or on error.
+ */
+export async function executeSignOutOtherSessions(params: {
+  currentUser: UserProfile | null;
+  authClient: SessionSignOutClient | null;
+  isConfigured: boolean;
+  isOfflineDemoMode: boolean;
+}): Promise<SessionActionResult> {
+  const { currentUser, authClient, isConfigured, isOfflineDemoMode } = params;
+
+  if (!currentUser) {
+    return {
+      success: false,
+      error: 'Authenticated operator session not found. Please sign in again.',
+    };
+  }
+
+  if (!isConfigured || !authClient) {
+    if (isOfflineDemoMode) {
+      return {
+        success: false,
+        isDemo: true,
+        error:
+          'Signing out other devices requires live Supabase authentication and is unavailable in offline demo mode.',
+      };
+    }
+    return {
+      success: false,
+      error: 'Authentication service is unavailable in unconfigured mode.',
+    };
+  }
+
+  try {
+    const { error } = await authClient.signOut({ scope: 'others' });
+    if (error) {
+      return {
+        success: false,
+        error: sanitizeSessionActionError(error),
+      };
+    }
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: sanitizeSessionActionError(err),
+    };
+  }
+}
+
+export interface PasswordChangeAuthClient {
+  getSession: () => Promise<{
+    data: { session: { user?: { id: string; email?: string | null } } | null };
+    error: any;
+  }>;
+  signInWithPassword: (credentials: {
+    email: string;
+    password: string;
+  }) => Promise<{ data: { user: { id: string } | null; session?: any }; error: any }>;
+  updateUser: (attributes: {
+    password: string;
+  }) => Promise<{ data: { user: { id: string } | null }; error: any }>;
+}
+
+/**
+ * Maps Supabase Auth errors or network exceptions to sanitized, user-facing messages
+ * without exposing raw backend diagnostics, tokens, or credentials.
+ */
+export function sanitizePasswordChangeError(
+  error: unknown,
+  phase: 'session' | 'reauth' | 'update'
+): string {
+  const rawMsg = (
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '')
+      : String(error ?? '')
+  ).toLowerCase();
+
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : undefined;
+
+  if (
+    status === 429 ||
+    rawMsg.includes('rate limit') ||
+    rawMsg.includes('too many requests') ||
+    rawMsg.includes('over_email_send_rate_limit')
+  ) {
+    return 'Too many password change attempts. Please wait a few minutes and try again.';
+  }
+
+  if (
+    rawMsg.includes('failed to fetch') ||
+    rawMsg.includes('network') ||
+    rawMsg.includes('timeout') ||
+    rawMsg.includes('fetch')
+  ) {
+    return 'Unable to reach the authentication service. Please check your connection and try again.';
+  }
+
+  if (phase === 'session') {
+    return 'Your authentication session has expired or is invalid. Please sign in again.';
+  }
+
+  if (phase === 'reauth') {
+    if (
+      rawMsg.includes('invalid login credentials') ||
+      rawMsg.includes('invalid credentials') ||
+      rawMsg.includes('wrong password') ||
+      status === 400
+    ) {
+      return 'Current password is incorrect.';
+    }
+    if (rawMsg.includes('email not confirmed')) {
+      return 'Your account email must be confirmed before changing your password.';
+    }
+    if (
+      status === 401 ||
+      rawMsg.includes('jwt') ||
+      rawMsg.includes('session') ||
+      rawMsg.includes('not authenticated')
+    ) {
+      return 'Your authentication session has expired. Please sign in again.';
+    }
+    return 'Unable to verify your current password. Please try again.';
+  }
+
+  // phase === 'update'
+  if (
+    rawMsg.includes('same password') ||
+    rawMsg.includes('different from the old') ||
+    rawMsg.includes('new password should be different')
+  ) {
+    return 'New password must differ from your current password.';
+  }
+
+  if (
+    rawMsg.includes('weak') ||
+    rawMsg.includes('password should') ||
+    rawMsg.includes('complexity') ||
+    rawMsg.includes('length') ||
+    rawMsg.includes('character')
+  ) {
+    return 'New password does not meet security complexity requirements.';
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    rawMsg.includes('jwt') ||
+    rawMsg.includes('session') ||
+    rawMsg.includes('reauthentication') ||
+    rawMsg.includes('not authenticated')
+  ) {
+    return 'Your authentication session has expired. Please sign in again.';
+  }
+
+  return 'Unable to update password. Please try again.';
+}
+
+/**
+ * Executes an authenticated in-session password change:
+ * 1. Verifies authenticated user & validates current + new password requirements.
+ * 2. Fails honestly in offline demo mode without claiming a real password change.
+ * 3. Verifies active session user ID matches currentUser.id.
+ * 4. Reauthenticates with signInWithPassword using currentUser.email & currentPassword.
+ * 5. Confirms reauthenticated user ID matches currentUser.id.
+ * 6. Calls updateUser({ password: newPassword }) while preserving active session & Remember Me tier.
+ */
+export async function executePasswordChange(params: {
+  currentUser: UserProfile | null;
+  currentPassword: string;
+  newPassword: string;
+  authClient: PasswordChangeAuthClient | null;
+  isConfigured: boolean;
+  isOfflineDemoMode: boolean;
+}): Promise<ChangePasswordResult> {
+  const {
+    currentUser,
+    currentPassword,
+    newPassword,
+    authClient,
+    isConfigured,
+    isOfflineDemoMode,
+  } = params;
+
+  if (!currentUser || !currentUser.id || !currentUser.email) {
+    return {
+      success: false,
+      error: 'Authenticated operator session not found. Please sign in again.',
+    };
+  }
+
+  if (!currentPassword) {
+    return {
+      success: false,
+      error: 'Current password is required.',
+    };
+  }
+
+  const strengthCheck = validatePasswordStrength(newPassword, currentPassword);
+  if (!strengthCheck.valid) {
+    return {
+      success: false,
+      error:
+        strengthCheck.error || 'New password does not meet security requirements.',
+    };
+  }
+
+  if (!isConfigured || !authClient) {
+    if (isOfflineDemoMode) {
+      return {
+        success: false,
+        isDemo: true,
+        error:
+          'Password changes require live Supabase authentication and cannot be persisted in local demo mode.',
+      };
+    }
+    return {
+      success: false,
+      error: 'Authentication service is unavailable in unconfigured mode.',
+    };
+  }
+
+  try {
+    const { data: sessionData, error: sessionErr } = await authClient.getSession();
+    if (sessionErr) {
+      return {
+        success: false,
+        error: sanitizePasswordChangeError(sessionErr, 'session'),
+      };
+    }
+
+    const sessionUserId = sessionData?.session?.user?.id;
+    if (!sessionUserId) {
+      return {
+        success: false,
+        error: 'Your authentication session has expired. Please sign in again.',
+      };
+    }
+
+    if (sessionUserId !== currentUser.id) {
+      return {
+        success: false,
+        error: 'Active session mismatch detected. Please sign in again.',
+      };
+    }
+
+    const cleanEmail = currentUser.email.trim().toLowerCase();
+    const { data: reauthData, error: reauthError } =
+      await authClient.signInWithPassword({
+        email: cleanEmail,
+        password: currentPassword,
+      });
+
+    if (reauthError) {
+      return {
+        success: false,
+        error: sanitizePasswordChangeError(reauthError, 'reauth'),
+      };
+    }
+
+    if (!reauthData?.user || reauthData.user.id !== currentUser.id) {
+      return {
+        success: false,
+        error: 'Account verification mismatch. Password was not updated.',
+      };
+    }
+
+    const { data: updateData, error: updateError } = await authClient.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      return {
+        success: false,
+        error: sanitizePasswordChangeError(updateError, 'update'),
+      };
+    }
+
+    if (!updateData?.user || updateData.user.id !== currentUser.id) {
+      return {
+        success: false,
+        error: 'Password update could not be verified. Please try again.',
+      };
+    }
+
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: sanitizePasswordChangeError(err, 'update'),
+    };
+  }
+}
+
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(getInitialUser);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(isOfflineDemoMode);
   const [rememberMe, setRememberMeState] = useState<boolean>(() => getStorageMode() === 'local');
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | undefined>(undefined);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const hash = window.location.hash || '';
     return hash.includes('type=recovery') || hash.includes('reset-password');
   });
   const sessionGenerationRef = useRef(0);
+  const logoutInFlightRef = useRef<Promise<void> | null>(null);
 
   const setRememberMe = (val: boolean): void => {
     setRememberMeState(val);
@@ -177,131 +773,47 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return;
     }
 
-    const client = supabase;
-    let isMounted = true;
-
-    const mapProfile = (row: any): UserProfile => ({
-      id: row.id,
-      name: row.name || row.email,
-      email: row.email,
-      role: row.role,
-      callsign: row.callsign || 'OPERATOR',
-      title: row.title || 'Security Operator',
-      avatarUrl: row.avatar_url || undefined,
-      accountStatus: row.account_status,
-      approvedBy: row.approved_by,
-      approvedAt: row.approved_at,
-      createdAt: row.created_at,
-      lastAuditId: row.last_audit_id,
+    return bindSupabaseAuthLifecycle({
+      client: supabase,
+      sessionGenerationRef,
+      setCurrentUser,
+      setSessionExpiresAt,
+      setIsAuthReady,
+      setIsPasswordRecovery,
     });
-
-    const syncSessionUser = async (userId: string, generation: number) => {
-      try {
-        const { data: profile, error } = await client
-          .from('user_profiles')
-          .select('*')
-          .eq('id', userId)
-          .single();
-
-        // 1. Invalidation checks: component unmounted or newer session generation started
-        if (!isMounted || sessionGenerationRef.current !== generation) {
-          return;
-        }
-
-        // 2. Double-check session is still active and belongs to the same user
-        const { data: activeSessionData } = await client.auth.getSession();
-        if (!isMounted || sessionGenerationRef.current !== generation) {
-          return;
-        }
-        if (!activeSessionData.session?.user || activeSessionData.session.user.id !== userId) {
-          console.warn('[CyberOps SOC] Stale session profile response discarded: user changed or signed out.');
-          return;
-        }
-
-        if (error || !profile) {
-          console.warn('[CyberOps SOC] Profile not found for authenticated user. Failing closed.');
-          sessionGenerationRef.current += 1;
-          // Defer signOut outside callback to avoid auth lock contention
-          setTimeout(() => {
-            client.auth.signOut().catch(() => {});
-          }, 0);
-          if (!isMounted || sessionGenerationRef.current !== generation + 1) return;
-          setCurrentUser(null);
-          safeRemoveStoredDemo();
-          setIsAuthReady(true);
-          return;
-        }
-
-        if (profile.account_status !== 'approved' || !profile.role) {
-          console.warn(
-            `[CyberOps SOC] User ${profile.email} has status "${profile.account_status}" and role "${profile.role}". Workspace access denied.`
-          );
-          sessionGenerationRef.current += 1;
-          setTimeout(() => {
-            client.auth.signOut().catch(() => {});
-          }, 0);
-          if (!isMounted || sessionGenerationRef.current !== generation + 1) return;
-          setCurrentUser(null);
-          safeRemoveStoredDemo();
-          setIsAuthReady(true);
-          return;
-        }
-
-        const mapped = mapProfile(profile);
-        setCurrentUser(mapped);
-        setIsAuthReady(true);
-      } catch (err) {
-        if (!isMounted || sessionGenerationRef.current !== generation) return;
-        console.error('[CyberOps SOC] Error syncing session profile:', err);
-        setCurrentUser(null);
-        safeRemoveStoredDemo();
-        setIsAuthReady(true);
-      }
-    };
-
-    const initialGen = ++sessionGenerationRef.current;
-    client.auth.getSession().then(({ data: { session } }) => {
-      if (!isMounted || sessionGenerationRef.current !== initialGen) return;
-      if (session?.user) {
-        syncSessionUser(session.user.id, initialGen);
-      } else {
-        setCurrentUser(null);
-        safeRemoveStoredDemo();
-        setIsAuthReady(true);
-      }
-    }).catch((err) => {
-      if (!isMounted || sessionGenerationRef.current !== initialGen) return;
-      console.error('[CyberOps SOC] Error checking initial session:', err);
-      setCurrentUser(null);
-      safeRemoveStoredDemo();
-      setIsAuthReady(true);
-    });
-
-    const {
-      data: { subscription },
-    } = client.auth.onAuthStateChange((event, session) => {
-      if (!isMounted) return;
-      if (event === 'PASSWORD_RECOVERY') {
-        setIsPasswordRecovery(true);
-        // Do not sync as normal workspace session before explicit password reset
-        return;
-      }
-      const currentGen = ++sessionGenerationRef.current;
-      if (event === 'SIGNED_OUT' || !session?.user) {
-        setCurrentUser(null);
-        safeRemoveStoredDemo();
-        setIsAuthReady(true);
-      } else if (session?.user) {
-        syncSessionUser(session.user.id, currentGen);
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      sessionGenerationRef.current += 1;
-      subscription.unsubscribe();
-    };
   }, []);
+
+  // Periodic signed URL auto-refresh (refreshes before 5-minute expiry)
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !supabase || !currentUser?.avatarPath) return;
+
+    const client = supabase;
+    const currentPath = currentUser.avatarPath;
+    const currentUserId = currentUser.id;
+
+    const refreshTimer = setInterval(async () => {
+      try {
+        const res = await createAvatarSignedUrl(client, currentPath, AVATAR_SIGNED_URL_EXPIRY_SECONDS);
+        if (res.success && res.signedUrl) {
+          setCurrentUser((prev) => {
+            if (!prev || prev.id !== currentUserId || prev.avatarPath !== currentPath) return prev;
+            return { ...prev, avatarUrl: res.signedUrl };
+          });
+        } else {
+          // Fall back gracefully to initials if signed URL failed to refresh
+          console.warn('[KRYPTRION SOC] Avatar signed URL refresh failed. Reverting to initials.');
+          setCurrentUser((prev) => {
+            if (!prev || prev.id !== currentUserId || prev.avatarPath !== currentPath) return prev;
+            return { ...prev, avatarUrl: undefined };
+          });
+        }
+      } catch {
+        // Silently preserve initials on network failure
+      }
+    }, AVATAR_REFRESH_INTERVAL_MS);
+
+    return () => clearInterval(refreshTimer);
+  }, [currentUser?.avatarPath, currentUser?.id]);
 
   const loginAs = (role: UserRole, isRemember: boolean = rememberMe): void => {
     if (!isOfflineDemoMode) {
@@ -335,6 +847,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (isSupabaseConfigured() && supabase) {
       const client = supabase;
       sessionGenerationRef.current += 1;
+      logoutInFlightRef.current = null;
       try {
         // Safely reset any prior in-memory session or refresh timers without revoking external devices
         await client.auth.signOut({ scope: 'local' }).catch(() => {});
@@ -409,24 +922,32 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           };
         }
 
-        const userProfile: UserProfile = {
-          id: profile.id,
-          name: profile.name || cleanEmail,
-          email: profile.email || cleanEmail,
-          role: profile.role,
-          callsign: profile.callsign || 'OPERATOR',
-          title: profile.title || 'Security Operator',
-          avatarUrl: profile.avatar_url || undefined,
-          accountStatus: profile.account_status,
-          approvedBy: profile.approved_by,
-          approvedAt: profile.approved_at,
-          createdAt: profile.created_at,
-          lastAuditId: profile.last_audit_id,
-        };
+        let signedUrl: string | undefined;
+        if (profile.avatar_url) {
+          try {
+            const urlRes = await createAvatarSignedUrl(
+              client,
+              profile.avatar_url,
+              AVATAR_SIGNED_URL_EXPIRY_SECONDS
+            );
+            if (urlRes.success && urlRes.signedUrl) {
+              signedUrl = urlRes.signedUrl;
+            }
+          } catch {
+            // Gracefully fall back to initials if storage bucket is missing
+          }
+        }
 
-        setCurrentUser(userProfile);
-        safeStoreDemo(userProfile);
-        return { success: true };
+        const userProfile: UserProfile = mapProfileRowToUserProfile(profile, signedUrl);
+
+        return finalizeLoginWithActivity({
+          accessToken: data.session?.access_token,
+          onAuthenticated: () => {
+            setCurrentUser(userProfile);
+            setSessionExpiresAt(extractSessionExpiresAtIso(data.session?.expires_at));
+            safeStoreDemo(userProfile);
+          },
+        });
       } catch (err: any) {
         return {
           success: false,
@@ -468,8 +989,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return { success: false, error: 'All fields are required.' };
     }
 
-    if (pass.length < 8) {
-      return { success: false, error: 'Password must be at least 8 characters long.' };
+    const passwordValidation = validatePasswordStrength(pass);
+    if (!passwordValidation.valid) {
+      return {
+        success: false,
+        error: passwordValidation.error || 'Password does not meet security requirements.',
+      };
     }
 
     if (!isSupabaseConfigured() || !supabase) {
@@ -612,8 +1137,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const updatePassword = async (
     newPassword: string
   ): Promise<PasswordResetResult> => {
-    if (!newPassword || newPassword.length < 8) {
-      return { success: false, error: 'Password must be at least 8 characters long.' };
+    const passwordValidation = validatePasswordStrength(newPassword);
+    if (!passwordValidation.valid) {
+      return {
+        success: false,
+        error: passwordValidation.error || 'Password does not meet security requirements.',
+      };
     }
 
     if (!isSupabaseConfigured() || !supabase) {
@@ -629,6 +1158,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const client = supabase;
     try {
+      // Attempt server-verified recovery execution & activity recording first
+      const { data: recoverySessionData } = await client.auth.getSession();
+      const recoveryAccessToken = recoverySessionData?.session?.access_token;
+      if (recoveryAccessToken) {
+        const apiRes = await callAccountActivityEndpoint(
+          '/security/complete-recovery',
+          recoveryAccessToken,
+          { newPassword }
+        );
+
+        if (
+          apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
+          apiRes.code !== 'ENDPOINT_UNREACHABLE'
+        ) {
+          if (!apiRes.ok) {
+            return {
+              success: false,
+              error:
+                apiRes.error ||
+                'Password reset session is invalid or has expired. Please request a new recovery link.',
+            };
+          }
+
+          sessionGenerationRef.current += 1;
+          await client.auth.signOut().catch(() => {});
+          setCurrentUser(null);
+          safeRemoveStoredDemo();
+          clearAllAuthStorage();
+          setIsPasswordRecovery(false);
+
+          return { success: true, accountStatus: apiRes.accountStatus || 'pending' };
+        }
+      }
+
       const { data, error } = await client.auth.updateUser({
         password: newPassword,
       });
@@ -670,41 +1233,412 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  const logout = async (): Promise<void> => {
-    const logoutGen = ++sessionGenerationRef.current;
-    setCurrentUser(null);
-    safeRemoveStoredDemo();
-    clearAllAuthStorage();
-    setIsAuthReady(true);
+  const changePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<ChangePasswordResult> => {
+    if (!currentUser || !currentUser.id || !currentUser.email) {
+      return {
+        success: false,
+        error: 'Authenticated operator session not found. Please sign in again.',
+      };
+    }
 
-    if (typeof window !== 'undefined') {
+    if (!currentPassword) {
+      return {
+        success: false,
+        error: 'Current password is required.',
+      };
+    }
+
+    const strengthCheck = validatePasswordStrength(newPassword, currentPassword);
+    if (!strengthCheck.valid) {
+      return {
+        success: false,
+        error: strengthCheck.error || 'New password does not meet security requirements.',
+      };
+    }
+
+    if (isSupabaseConfigured() && supabase) {
       try {
-        sessionStorage.removeItem('cyberops_soc_in_workspace');
-        sessionStorage.removeItem('cyberops_soc_workspace_view');
-        sessionStorage.removeItem('cyberops_soc_public_route');
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (accessToken) {
+          const apiRes = await callAccountActivityEndpoint(
+            '/security/change-password',
+            accessToken,
+            { currentPassword, newPassword }
+          );
+
+          if (
+            apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
+            apiRes.code !== 'ENDPOINT_UNREACHABLE'
+          ) {
+            if (apiRes.ok) {
+              return { success: true };
+            }
+            return {
+              success: false,
+              error:
+                apiRes.error ||
+                'Unable to update password. Please verify your entries and try again.',
+            };
+          }
+        }
       } catch {
-        // Ignore storage errors in restricted contexts
+        // Fall back to direct client reauthentication + updateUser when server route is unavailable
       }
     }
+
+    return executePasswordChange({
+      currentUser,
+      currentPassword,
+      newPassword,
+      authClient: supabase ? supabase.auth : null,
+      isConfigured: isSupabaseConfigured(),
+      isOfflineDemoMode,
+    });
+  };
+
+  const updateProfile = async (
+    input: UpdateProfileInput
+  ): Promise<UpdateProfileResult> => {
+    if (!currentUser) {
+      return { success: false, error: 'User session not found. Please log in.' };
+    }
+
+    const validation = validateProfileInput(input);
+    if (!validation.valid || !validation.sanitized) {
+      return { success: false, error: validation.error || 'Invalid profile information.' };
+    }
+
+    const { name, callsign, title } = validation.sanitized;
 
     if (isSupabaseConfigured() && supabase) {
       const client = supabase;
       try {
-        await client.auth.signOut();
-      } catch (err) {
-        // Local UI state remains cleared even if remote sign-out fails.
-        console.warn('[CyberOps SOC] Remote signOut threw:', err);
-      } finally {
-        // Defensively ensure storage is cleared even if an in-flight token refresh
-        // attempted to write tokens during signOut execution
-        clearAllAuthStorage();
-        if (sessionGenerationRef.current === logoutGen) {
-          setCurrentUser(null);
-          safeRemoveStoredDemo();
+        // Enforce strict security boundary: update ONLY permitted columns (name, callsign, title, updated_at).
+        // NEVER include role, email, account_status, approved_by, approved_at, or last_audit_id.
+        const { data, error } = await client
+          .from('user_profiles')
+          .update({
+            name,
+            callsign,
+            title,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', currentUser.id)
+          .select()
+          .single();
+
+        if (error) {
+          console.error('[KRYPTRION SOC] Profile update failed in database:', error);
+          return { success: false, error: error.message || 'Database update failed.' };
         }
+
+        const updatedProfile: UserProfile = {
+          ...currentUser,
+          name: data?.name || name,
+          callsign: data?.callsign || callsign,
+          title: data?.title || title,
+        };
+
+        setCurrentUser(updatedProfile);
+        safeStoreDemo(updatedProfile, rememberMe);
+        return { success: true, profile: updatedProfile };
+      } catch (err: any) {
+        console.error('[KRYPTRION SOC] Profile update error:', err);
+        return {
+          success: false,
+          error: err?.message || 'Profile update failed due to a network or database error.',
+        };
       }
     }
+
+    // Offline Demo / Development Mode
+    if (isOfflineDemoMode) {
+      const updatedProfile: UserProfile = {
+        ...currentUser,
+        name,
+        callsign,
+        title,
+      };
+
+      setCurrentUser(updatedProfile);
+      safeStoreDemo(updatedProfile, rememberMe);
+      return { success: true, profile: updatedProfile };
+    }
+
+    return {
+      success: false,
+      error: 'Profile update service unavailable in unconfigured mode.',
+    };
   };
+
+  const uploadAvatar = async (file: File): Promise<AvatarUploadResult> => {
+    if (!currentUser) {
+      return { success: false, error: 'User session not found. Please log in.' };
+    }
+
+    // 1. Client-side file validation (MIME, size, magic bytes)
+    const validation = await validateAvatarFile(file);
+    if (!validation.valid || !validation.extension) {
+      return { success: false, error: validation.error || 'Invalid image file.' };
+    }
+
+    // 2. Supabase Cloud Storage Mode
+    if (isSupabaseConfigured() && supabase) {
+      const client = supabase;
+      const previousPath = currentUser.avatarPath;
+
+      // Strictly construct isolated path under authenticated user's ID
+      let objectPath: string;
+      try {
+        objectPath = constructAvatarPath(currentUser.id, validation.extension);
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Failed to construct secure storage path.' };
+      }
+
+      // Upload new avatar file into user's folder
+      const uploadRes = await uploadAvatarObject(
+        client,
+        currentUser.id,
+        file,
+        objectPath,
+        validation.mimeType || file.type
+      );
+
+      if (!uploadRes.success) {
+        return { success: false, error: uploadRes.error || 'Failed to upload photo to storage.' };
+      }
+
+      // Update user_profiles.avatar_url with the object path
+      const { error: dbError } = await client
+        .from('user_profiles')
+        .update({
+          avatar_url: objectPath,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', currentUser.id);
+
+      // Database persistence failed: rollback newly uploaded storage object
+      if (dbError) {
+        console.error('[KRYPTRION SOC] Database update failed after avatar upload. Rolling back storage file:', dbError);
+        await deleteAvatarObject(client, objectPath, currentUser.id).catch(() => {});
+        return {
+          success: false,
+          error: dbError.message || 'Failed to persist avatar reference in profile database.',
+        };
+      }
+
+      // Generate short-lived signed URL for display
+      const signedRes = await createAvatarSignedUrl(client, objectPath, AVATAR_SIGNED_URL_EXPIRY_SECONDS);
+      const signedUrl = signedRes.success ? signedRes.signedUrl : undefined;
+
+      // Clean up previous avatar object from storage if one existed
+      if (previousPath && previousPath !== objectPath) {
+        deleteAvatarObject(client, previousPath, currentUser.id).catch((err) =>
+          console.warn('[KRYPTRION SOC] Failed to clean up prior avatar object:', err)
+        );
+      }
+
+      // Update in-memory state
+      const updatedProfile: UserProfile = {
+        ...currentUser,
+        avatarUrl: signedUrl,
+        avatarPath: objectPath,
+      };
+
+      setCurrentUser(updatedProfile);
+      safeStoreDemo(updatedProfile, rememberMe);
+      return { success: true, avatarUrl: signedUrl, avatarPath: objectPath };
+    }
+
+    // 3. Offline Demo Mode (memory-only preview)
+    if (isOfflineDemoMode) {
+      const memoryPreviewUrl = typeof window !== 'undefined' ? URL.createObjectURL(file) : undefined;
+      const updatedProfile: UserProfile = {
+        ...currentUser,
+        avatarUrl: memoryPreviewUrl,
+        avatarPath: undefined,
+      };
+      setCurrentUser(updatedProfile);
+      return {
+        success: true,
+        avatarUrl: memoryPreviewUrl,
+        isDemo: true,
+      };
+    }
+
+    return {
+      success: false,
+      error: 'Avatar storage service is unavailable in unconfigured production mode.',
+    };
+  };
+
+  const removeAvatar = async (): Promise<AvatarRemoveResult> => {
+    if (!currentUser) {
+      return { success: false, error: 'User session not found. Please log in.' };
+    }
+
+    // 1. Supabase Cloud Mode
+    if (isSupabaseConfigured() && supabase) {
+      const client = supabase;
+      const previousPath = currentUser.avatarPath;
+
+      // Update database first: set avatar_url to null
+      const { error: dbError } = await client
+        .from('user_profiles')
+        .update({
+          avatar_url: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', currentUser.id);
+
+      if (dbError) {
+        return {
+          success: false,
+          error: dbError.message || 'Failed to clear avatar from user profile.',
+        };
+      }
+
+      // Update in-memory state immediately
+      const updatedProfile: UserProfile = {
+        ...currentUser,
+        avatarUrl: undefined,
+        avatarPath: undefined,
+      };
+      setCurrentUser(updatedProfile);
+      safeStoreDemo(updatedProfile, rememberMe);
+
+      // Attempt storage deletion of previous object
+      let warning: string | undefined;
+      if (previousPath) {
+        try {
+          const delRes = await deleteAvatarObject(client, previousPath, currentUser.id);
+          if (!delRes.success) {
+            warning = delRes.error;
+          }
+        } catch (err: any) {
+          warning = err?.message;
+        }
+      }
+
+      return { success: true, warning };
+    }
+
+    // 2. Offline Demo Mode
+    if (isOfflineDemoMode) {
+      if (currentUser.avatarUrl && currentUser.avatarUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(currentUser.avatarUrl);
+        } catch {}
+      }
+
+      const updatedProfile: UserProfile = {
+        ...currentUser,
+        avatarUrl: undefined,
+        avatarPath: undefined,
+      };
+      setCurrentUser(updatedProfile);
+      safeStoreDemo(updatedProfile, rememberMe);
+      return { success: true };
+    }
+
+    return {
+      success: false,
+      error: 'Avatar storage service is unavailable in unconfigured production mode.',
+    };
+  };
+
+  const performGlobalSignOut = (
+    trigger: 'logout' | 'revoke_all'
+  ): Promise<void> => {
+    return executeGlobalSignOut({
+      trigger,
+      isConfigured: isSupabaseConfigured(),
+      client: supabase,
+      sessionGenerationRef,
+      inFlightRef: logoutInFlightRef,
+      setCurrentUser,
+      setSessionExpiresAt,
+      setIsAuthReady,
+      clearStoredDemo: safeRemoveStoredDemo,
+      clearAuthStorage: clearAllAuthStorage,
+      clearWorkspaceStorage: () => {
+        if (typeof window !== 'undefined') {
+          try {
+            sessionStorage.removeItem('cyberops_soc_in_workspace');
+            sessionStorage.removeItem('cyberops_soc_workspace_view');
+            sessionStorage.removeItem('cyberops_soc_public_route');
+          } catch {
+            // Ignore storage errors in restricted contexts
+          }
+        }
+      },
+      dispatchActivityEndpoint: callAccountActivityEndpoint,
+    });
+  };
+
+  const logout = async (): Promise<void> => {
+    await performGlobalSignOut('logout');
+  };
+
+  const signOutOtherSessions = async (): Promise<SessionActionResult> => {
+    if (!currentUser) {
+      return {
+        success: false,
+        error: 'Authenticated operator session not found. Please sign in again.',
+      };
+    }
+
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (accessToken) {
+          const apiRes = await callAccountActivityEndpoint(
+            '/sessions/revoke-others',
+            accessToken
+          );
+          if (
+            apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
+            apiRes.code !== 'ENDPOINT_UNREACHABLE'
+          ) {
+            if (apiRes.ok) {
+              return { success: true };
+            }
+            return {
+              success: false,
+              error:
+                apiRes.error ||
+                'Unable to revoke other active sessions. Please try again.',
+            };
+          }
+        }
+      } catch {
+        // Fall back to direct Supabase client signOut({ scope: 'others' }) when endpoint unavailable
+      }
+    }
+
+    return executeSignOutOtherSessions({
+      currentUser,
+      authClient: supabase ? supabase.auth : null,
+      isConfigured: isSupabaseConfigured(),
+      isOfflineDemoMode,
+    });
+  };
+
+  const signOutAllSessions = async (): Promise<void> => {
+    await performGlobalSignOut('revoke_all');
+  };
+
+  const sessionMetadata = buildSessionMetadata({
+    currentUser,
+    isLiveConfigured: isSupabaseConfigured() && Boolean(supabase),
+    persistenceMode: rememberMe ? 'local' : 'session',
+    sessionExpiresAt,
+  });
 
   const switchRoleDemo = (role: UserRole): void => {
     if (!isOfflineDemoMode) {
@@ -786,8 +1720,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         register,
         requestPasswordReset,
         updatePassword,
+        changePassword,
+        updateProfile,
+        uploadAvatar,
+        removeAvatar,
         isPasswordRecovery,
         setIsPasswordRecovery,
+        sessionMetadata,
+        signOutOtherSessions,
+        signOutAllSessions,
         logout,
         switchRoleDemo,
         rememberMe,
@@ -807,3 +1748,362 @@ export const useAuth = (): AuthContextType => {
   }
   return context;
 };
+
+export function mapProfileRowToUserProfile(row: any, signedUrl?: string): UserProfile {
+  return {
+    id: row.id,
+    name: row.name || row.email,
+    email: row.email,
+    role: row.role,
+    callsign: row.callsign || 'OPERATOR',
+    title: row.title || 'Security Operator',
+    avatarUrl: signedUrl,
+    avatarPath: row.avatar_url || undefined,
+    accountStatus: row.account_status,
+    approvedBy: row.approved_by,
+    approvedAt: row.approved_at,
+    createdAt: row.created_at,
+    lastAuditId: row.last_audit_id,
+    platformUserId: row.platform_user_id ?? null,
+    lastLoginAt: row.last_login_at ?? null,
+  };
+}
+
+export function bindSupabaseAuthLifecycle(params: {
+  client: any;
+  sessionGenerationRef: { current: number };
+  setCurrentUser: (user: UserProfile | null) => void;
+  setSessionExpiresAt: (iso: string | undefined) => void;
+  setIsAuthReady: (ready: boolean) => void;
+  setIsPasswordRecovery: (recovery: boolean) => void;
+  clearStoredDemo?: () => void;
+  resolveAvatarSignedUrl?: (
+    client: any,
+    path: string,
+    expiresInSeconds: number
+  ) => Promise<{ success: boolean; signedUrl?: string }>;
+}): () => void {
+  const {
+    client,
+    sessionGenerationRef,
+    setCurrentUser,
+    setSessionExpiresAt,
+    setIsAuthReady,
+    setIsPasswordRecovery,
+    clearStoredDemo = safeRemoveStoredDemo,
+    resolveAvatarSignedUrl = createAvatarSignedUrl,
+  } = params;
+
+  let isMounted = true;
+
+  const syncSessionUser = async (userId: string, generation: number) => {
+    try {
+      const { data: profile, error } = await client
+        .from('user_profiles')
+        .select('*')
+        .eq('id', userId)
+        .single();
+
+      // 1. Invalidation checks: component unmounted or newer session generation started
+      if (!isMounted || sessionGenerationRef.current !== generation) {
+        return;
+      }
+
+      // 2. Double-check session is still active and belongs to the same user
+      const { data: activeSessionData } = await client.auth.getSession();
+      if (!isMounted || sessionGenerationRef.current !== generation) {
+        return;
+      }
+      if (!activeSessionData.session?.user || activeSessionData.session.user.id !== userId) {
+        console.warn('[CyberOps SOC] Stale session profile response discarded: user changed or signed out.');
+        return;
+      }
+
+      if (error || !profile) {
+        console.warn('[CyberOps SOC] Profile not found for authenticated user. Failing closed.');
+        sessionGenerationRef.current += 1;
+        // Defer signOut outside callback to avoid auth lock contention
+        setTimeout(() => {
+          client.auth.signOut().catch(() => {});
+        }, 0);
+        if (!isMounted || sessionGenerationRef.current !== generation + 1) return;
+        setCurrentUser(null);
+        setSessionExpiresAt(undefined);
+        clearStoredDemo();
+        setIsAuthReady(true);
+        return;
+      }
+
+      if (profile.account_status !== 'approved' || !profile.role) {
+        console.warn(
+          `[CyberOps SOC] User ${profile.email} has status "${profile.account_status}" and role "${profile.role}". Workspace access denied.`
+        );
+        sessionGenerationRef.current += 1;
+        setTimeout(() => {
+          client.auth.signOut().catch(() => {});
+        }, 0);
+        if (!isMounted || sessionGenerationRef.current !== generation + 1) return;
+        setCurrentUser(null);
+        setSessionExpiresAt(undefined);
+        clearStoredDemo();
+        setIsAuthReady(true);
+        return;
+      }
+
+      // Resolve private signed URL for avatar object path if present
+      let signedUrl: string | undefined;
+      if (profile.avatar_url) {
+        try {
+          const urlRes = await resolveAvatarSignedUrl(
+            client,
+            profile.avatar_url,
+            AVATAR_SIGNED_URL_EXPIRY_SECONDS
+          );
+          if (urlRes.success && urlRes.signedUrl) {
+            signedUrl = urlRes.signedUrl;
+          }
+        } catch {
+          // Gracefully fall back to initials if storage bucket is missing or unprovisioned
+        }
+      }
+
+      // Re-verify mount and session generation after avatar URL resolution so logout,
+      // unmount, or a newer login/session cannot be overwritten by stale restoration.
+      if (!isMounted || sessionGenerationRef.current !== generation) {
+        return;
+      }
+
+      const mapped = mapProfileRowToUserProfile(profile, signedUrl);
+      setCurrentUser(mapped);
+      setSessionExpiresAt(extractSessionExpiresAtIso(activeSessionData.session?.expires_at));
+      setIsAuthReady(true);
+    } catch (err) {
+      if (!isMounted || sessionGenerationRef.current !== generation) return;
+      console.error('[CyberOps SOC] Error syncing session profile:', err);
+      setCurrentUser(null);
+      setSessionExpiresAt(undefined);
+      clearStoredDemo();
+      setIsAuthReady(true);
+    }
+  };
+
+  const initialGen = ++sessionGenerationRef.current;
+  client.auth.getSession().then(({ data: { session } }: any) => {
+    if (!isMounted || sessionGenerationRef.current !== initialGen) return;
+    if (session?.user) {
+      setSessionExpiresAt(extractSessionExpiresAtIso(session.expires_at));
+      syncSessionUser(session.user.id, initialGen);
+    } else {
+      setCurrentUser(null);
+      setSessionExpiresAt(undefined);
+      clearStoredDemo();
+      setIsAuthReady(true);
+    }
+  }).catch((err: any) => {
+    if (!isMounted || sessionGenerationRef.current !== initialGen) return;
+    console.error('[CyberOps SOC] Error checking initial session:', err);
+    setCurrentUser(null);
+    setSessionExpiresAt(undefined);
+    clearStoredDemo();
+    setIsAuthReady(true);
+  });
+
+  const {
+    data: { subscription },
+  } = client.auth.onAuthStateChange((event: string, session: any) => {
+    if (!isMounted) return;
+    if (event === 'PASSWORD_RECOVERY') {
+      setIsPasswordRecovery(true);
+      // Do not sync as normal workspace session before explicit password reset
+      return;
+    }
+    const currentGen = ++sessionGenerationRef.current;
+    if (event === 'SIGNED_OUT' || !session?.user) {
+      setCurrentUser(null);
+      setSessionExpiresAt(undefined);
+      clearStoredDemo();
+      setIsAuthReady(true);
+    } else if (session?.user) {
+      setSessionExpiresAt(extractSessionExpiresAtIso(session.expires_at));
+      syncSessionUser(session.user.id, currentGen);
+    }
+  });
+
+  return () => {
+    isMounted = false;
+    sessionGenerationRef.current += 1;
+    subscription.unsubscribe();
+  };
+}
+
+export interface GlobalSignOutClient {
+  auth: {
+    getSession: () => Promise<{
+      data: { session: { access_token?: string } | null };
+      error?: any;
+    }>;
+    getUser?: (jwt?: string) => Promise<{
+      data: { user: { id: string } | null };
+      error: any;
+    }>;
+    signOut: (options?: { scope?: 'global' | 'others' | 'local' }) => Promise<{ error: any }>;
+  };
+}
+
+export interface ExecuteGlobalSignOutParams {
+  trigger: 'logout' | 'revoke_all';
+  isConfigured: boolean;
+  client: GlobalSignOutClient | null;
+  sessionGenerationRef: { current: number };
+  inFlightRef: { current: Promise<void> | null };
+  setCurrentUser: (user: UserProfile | null) => void;
+  setSessionExpiresAt: (iso: string | undefined) => void;
+  setIsAuthReady: (ready: boolean) => void;
+  clearStoredDemo?: () => void;
+  clearAuthStorage?: () => void;
+  clearWorkspaceStorage?: () => void;
+  dispatchActivityEndpoint?: (
+    endpointPath: string,
+    accessToken: string | undefined
+  ) => Promise<AccountActivityApiResponse>;
+}
+
+function isTerminatedSessionAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { name?: unknown; code?: unknown; message?: unknown; status?: unknown };
+  const name = typeof errObj.name === 'string' ? errObj.name.toLowerCase() : '';
+  const code = typeof errObj.code === 'string' ? errObj.code.toLowerCase() : '';
+  const message = typeof errObj.message === 'string' ? errObj.message.toLowerCase() : '';
+  const status = typeof errObj.status === 'number' ? errObj.status : undefined;
+
+  if (
+    name === 'authsessionmissingerror' ||
+    code === 'session_not_found' ||
+    message.includes('auth session missing') ||
+    message.includes('session_not_found') ||
+    message.includes('session from session_id claim in jwt does not exist')
+  ) {
+    return true;
+  }
+
+  if ((status === 401 || status === 403) && !message.includes('api key')) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Executes global sign-out with:
+ * - In-flight promise deduplication to prevent duplicate logout activity dispatches.
+ * - Pre-sign-out access token capture and active session check (skipping server logout
+ *   activity dispatch when the server session is already missing/terminated).
+ * - Deferred clearAllAuthStorage() in finally so client.auth.signOut({ scope: 'global' })
+ *   still retains access to Supabase storage as a fallback before local cleanup completes.
+ */
+export function executeGlobalSignOut(params: ExecuteGlobalSignOutParams): Promise<void> {
+  if (params.inFlightRef.current) {
+    return params.inFlightRef.current;
+  }
+
+  const {
+    trigger,
+    isConfigured,
+    client,
+    sessionGenerationRef,
+    inFlightRef,
+    setCurrentUser,
+    setSessionExpiresAt,
+    setIsAuthReady,
+    clearStoredDemo = safeRemoveStoredDemo,
+    clearAuthStorage = clearAllAuthStorage,
+    clearWorkspaceStorage = () => {},
+    dispatchActivityEndpoint = callAccountActivityEndpoint,
+  } = params;
+
+  let inFlightPromise: Promise<void> | null = null;
+  let completedSynchronously = false;
+
+  const run = async (): Promise<void> => {
+    try {
+      const logoutGen = ++sessionGenerationRef.current;
+
+      let accessToken: string | undefined;
+      if (isConfigured && client) {
+        try {
+          const { data: sessionData } = await client.auth.getSession();
+          accessToken = sessionData?.session?.access_token;
+        } catch {
+          accessToken = undefined;
+        }
+      }
+
+      // Immediate UI sign-out and workspace/demo cleanup.
+      // Intentionally defer clearAuthStorage() to finally so client.auth.signOut({ scope: 'global' })
+      // can still read Supabase storage keys as a fallback if needed.
+      setCurrentUser(null);
+      setSessionExpiresAt(undefined);
+      clearStoredDemo();
+      setIsAuthReady(true);
+      clearWorkspaceStorage();
+
+      try {
+        if (isConfigured && client) {
+          let sessionAlreadyTerminated = false;
+
+          if (accessToken && typeof client.auth.getUser === 'function') {
+            try {
+              const { data: userData, error: userError } = await client.auth.getUser(accessToken);
+              if (userError) {
+                if (isTerminatedSessionAuthError(userError)) {
+                  sessionAlreadyTerminated = true;
+                }
+              } else if (!userData?.user) {
+                sessionAlreadyTerminated = true;
+              }
+            } catch (userCheckErr) {
+              if (isTerminatedSessionAuthError(userCheckErr)) {
+                sessionAlreadyTerminated = true;
+              }
+            }
+          }
+
+          if (accessToken && !sessionAlreadyTerminated) {
+            const endpoint =
+              trigger === 'revoke_all' ? '/sessions/revoke-all' : '/sessions/logout';
+            await dispatchActivityEndpoint(endpoint, accessToken).catch(() => {});
+          } else if (accessToken && sessionAlreadyTerminated) {
+            console.info(
+              '[KRYPTRION Auth] Skipping server logout activity request: Supabase session is already terminated.'
+            );
+          }
+
+          await client.auth.signOut({ scope: 'global' });
+        }
+      } catch (err) {
+        // Local UI state remains cleared even if remote sign-out fails.
+        console.warn('[CyberOps SOC] Remote signOut threw:', err);
+      } finally {
+        // Always wipe local Supabase auth storage after remote sign-out attempts complete or fail.
+        clearAuthStorage();
+        if (sessionGenerationRef.current === logoutGen) {
+          setCurrentUser(null);
+          setSessionExpiresAt(undefined);
+          clearStoredDemo();
+        }
+      }
+    } finally {
+      completedSynchronously = true;
+      if (inFlightPromise && inFlightRef.current === inFlightPromise) {
+        inFlightRef.current = null;
+      }
+    }
+  };
+
+  inFlightPromise = run();
+  if (!completedSynchronously) {
+    inFlightRef.current = inFlightPromise;
+  }
+
+  return inFlightPromise;
+}

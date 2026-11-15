@@ -47,53 +47,53 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
 
   const colorStyles = {
     indigo: {
-      bar: 'bg-gradient-to-r from-indigo-500 to-cyan-400',
-      activeBar: 'bg-indigo-400',
-      activeBg: 'bg-indigo-950/70 border-indigo-500 shadow-indigo-950/50 shadow-md',
-      badgeBg: 'bg-indigo-950 text-indigo-300 border-indigo-800',
-      badgeActive: 'bg-indigo-500 text-slate-950 font-bold',
-      accentText: 'text-indigo-400',
+      bar: 'bg-gradient-to-r from-indigo-500 to-cyan-500',
+      activeBar: 'bg-indigo-500 dark:bg-indigo-400',
+      activeBg: 'bg-indigo-50/90 border-indigo-500 shadow-sm dark:bg-indigo-950/70 dark:border-indigo-500 dark:shadow-indigo-950/50',
+      badgeBg: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950 dark:text-indigo-300 dark:border-indigo-800',
+      badgeActive: 'bg-indigo-600 text-white dark:bg-indigo-500 dark:text-slate-950 font-bold',
+      accentText: 'text-indigo-600 dark:text-indigo-400',
     },
     cyan: {
-      bar: 'bg-gradient-to-r from-cyan-500 to-blue-400',
-      activeBar: 'bg-cyan-400',
-      activeBg: 'bg-cyan-950/70 border-cyan-500 shadow-cyan-950/50 shadow-md',
-      badgeBg: 'bg-cyan-950 text-cyan-300 border-cyan-800',
-      badgeActive: 'bg-cyan-500 text-slate-950 font-bold',
-      accentText: 'text-cyan-400',
+      bar: 'bg-gradient-to-r from-cyan-500 to-blue-500',
+      activeBar: 'bg-cyan-500 dark:bg-cyan-400',
+      activeBg: 'bg-cyan-50/90 border-cyan-500 shadow-sm dark:bg-cyan-950/70 dark:border-cyan-500 dark:shadow-cyan-950/50',
+      badgeBg: 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-800',
+      badgeActive: 'bg-cyan-600 text-white dark:bg-cyan-500 dark:text-slate-950 font-bold',
+      accentText: 'text-cyan-600 dark:text-cyan-400',
     },
     emerald: {
-      bar: 'bg-gradient-to-r from-emerald-500 to-teal-400',
-      activeBar: 'bg-emerald-400',
-      activeBg: 'bg-emerald-950/70 border-emerald-500 shadow-emerald-950/50 shadow-md',
-      badgeBg: 'bg-emerald-950 text-emerald-300 border-emerald-800',
-      badgeActive: 'bg-emerald-500 text-slate-950 font-bold',
-      accentText: 'text-emerald-400',
+      bar: 'bg-gradient-to-r from-emerald-500 to-teal-500',
+      activeBar: 'bg-emerald-500 dark:bg-emerald-400',
+      activeBg: 'bg-emerald-50/90 border-emerald-500 shadow-sm dark:bg-emerald-950/70 dark:border-emerald-500 dark:shadow-emerald-950/50',
+      badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800',
+      badgeActive: 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-bold',
+      accentText: 'text-emerald-600 dark:text-emerald-400',
     },
     amber: {
-      bar: 'bg-gradient-to-r from-amber-500 to-orange-400',
-      activeBar: 'bg-amber-400',
-      activeBg: 'bg-amber-950/70 border-amber-500 shadow-amber-950/50 shadow-md',
-      badgeBg: 'bg-amber-950 text-amber-300 border-amber-800',
-      badgeActive: 'bg-amber-500 text-slate-950 font-bold',
-      accentText: 'text-amber-400',
+      bar: 'bg-gradient-to-r from-amber-500 to-orange-500',
+      activeBar: 'bg-amber-500 dark:bg-amber-400',
+      activeBg: 'bg-amber-50/90 border-amber-500 shadow-sm dark:bg-amber-950/70 dark:border-amber-500 dark:shadow-amber-950/50',
+      badgeBg: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800',
+      badgeActive: 'bg-amber-600 text-white dark:bg-amber-500 dark:text-slate-950 font-bold',
+      accentText: 'text-amber-600 dark:text-amber-400',
     },
     purple: {
-      bar: 'bg-gradient-to-r from-purple-500 to-indigo-400',
-      activeBar: 'bg-purple-400',
-      activeBg: 'bg-purple-950/70 border-purple-500 shadow-purple-950/50 shadow-md',
-      badgeBg: 'bg-purple-950 text-purple-300 border-purple-800',
-      badgeActive: 'bg-purple-500 text-slate-950 font-bold',
-      accentText: 'text-purple-400',
+      bar: 'bg-gradient-to-r from-purple-500 to-indigo-500',
+      activeBar: 'bg-purple-500 dark:bg-purple-400',
+      activeBg: 'bg-purple-50/90 border-purple-500 shadow-sm dark:bg-purple-950/70 dark:border-purple-500 dark:shadow-purple-950/50',
+      badgeBg: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800',
+      badgeActive: 'bg-purple-600 text-white dark:bg-purple-500 dark:text-slate-950 font-bold',
+      accentText: 'text-purple-600 dark:text-purple-400',
     },
   }[colorScheme];
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-xs flex flex-col justify-between relative">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs flex flex-col justify-between relative transition-colors">
       <div>
         {/* Header */}
         <div className="flex items-center justify-between mb-1">
-          <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
             <span className={colorStyles.accentText}>{icon}</span>
             <span>{title}</span>
           </h3>
@@ -107,7 +107,7 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAll(!showAll)}
-                className="text-[11px] text-cyan-400 hover:text-cyan-300 font-mono flex items-center gap-0.5 cursor-pointer"
+                className="text-[11px] text-cyan-600 dark:text-cyan-400 hover:text-cyan-700 dark:hover:text-cyan-300 font-mono flex items-center gap-0.5 cursor-pointer"
               >
                 {showAll ? (
                   <>Top {maxDisplay} <ChevronUp className="w-3 h-3" /></>
@@ -120,14 +120,14 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
         </div>
 
         {subtitle && (
-          <p className="text-xs text-slate-400 mb-3 leading-relaxed">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mb-3 leading-relaxed">
             {subtitle}
           </p>
         )}
 
         {/* Chart Bars */}
         {items.length === 0 ? (
-          <div className="py-10 text-center text-slate-500 text-xs italic">
+          <div className="py-10 text-center text-slate-500 dark:text-slate-400 text-xs italic">
             {emptyMessage}
           </div>
         ) : (
@@ -145,7 +145,7 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
                   className={`w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer group relative ${
                     isSelected
                       ? colorStyles.activeBg
-                      : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 hover:border-slate-300 dark:bg-slate-950/60 dark:border-slate-800/80 dark:hover:border-slate-700'
                   }`}
                   role="button"
                   tabIndex={0}
@@ -156,13 +156,13 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
                   <div className="flex items-center justify-between text-xs mb-1.5 gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       {isSelected && (
-                        <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Check className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
                       )}
-                      <span className="font-medium text-slate-200 truncate">
+                      <span className="font-medium text-slate-900 dark:text-slate-200 truncate">
                         {item.label}
                       </span>
                       {item.subLabel && (
-                        <span className="text-[10px] font-mono text-slate-400 truncate max-w-[120px]">
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[120px]">
                           ({item.subLabel})
                         </span>
                       )}
@@ -170,7 +170,7 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
 
                     <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
                       {typeof item.percentage === 'number' && (
-                        <span className="text-slate-400">{item.percentage}%</span>
+                        <span className="text-slate-500 dark:text-slate-400">{item.percentage}%</span>
                       )}
                       <span
                         className={`px-1.5 py-0.5 rounded font-bold min-w-[28px] text-center ${
@@ -183,7 +183,7 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
                   </div>
 
                   {/* Progress Bar Container */}
-                  <div className="w-full bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-800/80">
+                  <div className="w-full bg-slate-200 dark:bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-200 dark:border-slate-800/80">
                     <div
                       style={{ width: `${barPercent}%` }}
                       className={`h-full rounded-full transition-all duration-300 ${
@@ -200,15 +200,15 @@ export const InteractiveBarChart: React.FC<InteractiveBarChartProps> = ({
 
       {/* Floating Hover Tooltip */}
       {hoveredItem && (
-        <div className="mt-3 p-2 bg-slate-950 border border-slate-800 rounded text-[11px] font-mono text-slate-300 flex items-center justify-between shadow-lg">
+        <div className="mt-3 p-2 bg-slate-50 border border-slate-200 dark:bg-slate-950 dark:border-slate-800 rounded text-[11px] font-mono text-slate-700 dark:text-slate-300 flex items-center justify-between shadow-md">
           <div className="flex items-center gap-1.5 truncate">
-            <Filter className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span className="text-slate-400">Selected:</span>
-            <span className="font-semibold text-slate-100 truncate">{hoveredItem.label}</span>
+            <Filter className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" />
+            <span className="text-slate-500 dark:text-slate-400">Selected:</span>
+            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{hoveredItem.label}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="font-bold text-cyan-300">{hoveredItem.count} items</span>
-            <span className="text-[10px] text-slate-500">(Click to toggle filter)</span>
+            <span className="font-bold text-cyan-600 dark:text-cyan-300">{hoveredItem.count} items</span>
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">(Click to toggle filter)</span>
           </div>
         </div>
       )}

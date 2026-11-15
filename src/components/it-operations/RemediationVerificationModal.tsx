@@ -120,6 +120,19 @@ export const RemediationVerificationModal: React.FC<RemediationVerificationModal
   const activeChecklist =
     verificationMode === 'simulation' ? SIMULATION_VERIFICATION_CHECKLIST : DEFAULT_VERIFICATION_CHECKLIST;
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) onClose();
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, isSubmitting, onClose]);
+
   // Initialize checklist items when mode changes or on mount
   useEffect(() => {
     const initial: Record<string, boolean> = {};
@@ -236,8 +249,12 @@ export const RemediationVerificationModal: React.FC<RemediationVerificationModal
       role="dialog"
       aria-modal="true"
       aria-labelledby="verification-modal-title"
+      onClick={onClose}
     >
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden text-slate-900 dark:text-slate-100">
+      <div
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden text-slate-900 dark:text-slate-100"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Modal Header */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
@@ -518,7 +535,7 @@ export const RemediationVerificationModal: React.FC<RemediationVerificationModal
                   <>
                     <span className="font-bold">Operator Verification Attestation: </span>
                     I confirm that this technical remediation was independently executed and verified on{' '}
-                    <strong className="font-mono">{task.targetAsset}</strong> in accordance with CyberOps SOC incident response procedures.
+                    <strong className="font-mono">{task.targetAsset}</strong> in accordance with KRYPTRION incident response procedures.
                   </>
                 )}
               </div>
@@ -531,8 +548,8 @@ export const RemediationVerificationModal: React.FC<RemediationVerificationModal
             <div>
               <strong className="text-slate-700 dark:text-slate-300">Persistence Disclosure: </strong>
               Verification checklist items, evidence references, and operator notes are serialized directly into the existing{' '}
-              <code className="text-cyan-600 dark:text-cyan-400 font-mono">completion_notes</code> column of{' '}
-              <code className="text-slate-600 dark:text-slate-400 font-mono">public.incident_tasks</code>. No unapproved database columns are created.
+              <span className="text-cyan-600 dark:text-cyan-400 font-medium">completion notes</span> field of the{' '}
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Incident Containment Task Ledger</span>. No unapproved database columns are created.
             </div>
           </div>
 

@@ -133,13 +133,19 @@ export const ITOperationsDashboard: React.FC<ITOperationsDashboardProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <ClipboardList className="w-5 h-5 text-amber-400" />
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <ClipboardList className="w-5 h-5 text-amber-600 dark:text-amber-400" />
               IT Operations: Incident Response & Recovery Tasks
             </h1>
             <ProvenanceBadge type="synthetic_demo" label="SIMULATED TASKS" />
+            {isLoading && tasks.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tracking-wide bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800/80 animate-pulse">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin text-amber-600 dark:text-amber-400" />
+                <span>SYNCING TASKS...</span>
+              </span>
+            )}
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Operational remediation queue for authorized containment, asset recovery, and credential resets with structured verification.
           </p>
         </div>
@@ -315,14 +321,33 @@ export const ITOperationsDashboard: React.FC<ITOperationsDashboardProps> = ({
       {/* Task Cards List */}
       <div className="space-y-3">
         {isLoading && tasks.length === 0 ? (
-          <div className="p-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-center text-slate-500 text-xs shadow-xs space-y-3">
-            <div className="flex items-center justify-center gap-2 text-amber-600 dark:text-amber-400 font-medium">
-              <RefreshCw className="w-5 h-5 animate-spin" />
-              <span>Loading incident response tasks...</span>
-            </div>
-            <p className="text-slate-400 dark:text-slate-500 text-[11px]">
-              Querying authorized containment and recovery queue...
-            </p>
+          <div className="space-y-3">
+            {Array.from({ length: 3 }).map((_, idx) => (
+              <div
+                key={`task-skeleton-${idx}`}
+                className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs animate-pulse space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="h-5 w-24 bg-amber-100 dark:bg-amber-950/60 rounded" />
+                    <div className="h-5 w-16 bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="h-4 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
+                  </div>
+                  <div className="h-4 w-32 bg-slate-200 dark:bg-slate-800 rounded" />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="h-4 w-3/4 bg-slate-200 dark:bg-slate-800 rounded" />
+                  <div className="h-3 w-1/2 bg-slate-200 dark:bg-slate-800/60 rounded" />
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/60">
+                  <div className="flex items-center gap-2">
+                    <div className="h-4 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="h-4 w-20 bg-slate-200 dark:bg-slate-800 rounded" />
+                  </div>
+                  <div className="h-6 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                </div>
+              </div>
+            ))}
           </div>
         ) : error && tasks.length === 0 ? (
           <div className="p-8 bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 rounded-lg text-center text-xs shadow-xs space-y-3">
@@ -362,7 +387,8 @@ export const ITOperationsDashboard: React.FC<ITOperationsDashboardProps> = ({
             )}
           </div>
         ) : (
-          filteredTasks.map((task) => {
+          <div className="max-h-[560px] overflow-y-auto overflow-x-auto space-y-3 pr-1">
+            {filteredTasks.map((task) => {
             const isNotesExpanded = expandedNotesTaskId === task.id;
             const reviewState = getTaskReviewState(task);
 
@@ -568,7 +594,8 @@ export const ITOperationsDashboard: React.FC<ITOperationsDashboardProps> = ({
                 </div>
               </div>
             );
-          })
+          })}
+          </div>
         )}
       </div>
 

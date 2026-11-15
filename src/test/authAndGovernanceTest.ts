@@ -18,7 +18,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEMO_PERSONAS, UserProfile, UserRole, AccessDeniedError } from '../types/auth';
+import {
+  DEMO_PERSONAS,
+  UserProfile,
+  UserRole,
+  AccessDeniedError,
+  MIN_PASSWORD_LENGTH,
+  validatePasswordStrength,
+} from '../types/auth';
 import { LocalAuditLogRepository } from '../repositories/local/LocalAuditLogRepository';
 import { SupabaseAuditLogRepository } from '../repositories/supabase/SupabaseAuditLogRepository';
 import {
@@ -55,20 +62,26 @@ async function runAuthAndGovernanceTests() {
   // =========================================================================
   console.log('-- Group 1: Registration Validation & Duplicate Email Handling --');
 
-  // Test 1: Password complexity requires at least 8 characters
+  // Test 1: Registration password policy enforces shared 12-character complexity rules
   function validateRegistration(email: string, pass: string, fullName: string) {
     if (!email || !pass || !fullName) return { valid: false, error: 'All fields required' };
-    if (pass.length < 8) return { valid: false, error: 'Password must be at least 8 characters long.' };
+    const strength = validatePasswordStrength(pass);
+    if (!strength.valid) return { valid: false, error: strength.error };
     return { valid: true };
   }
 
   assert(
-    validateRegistration('user@soc.internal', 'short', 'Test Operator').valid === false,
-    'Registration rejects passwords under 8 characters'
+    MIN_PASSWORD_LENGTH === 12 &&
+      validateRegistration('user@soc.internal', 'short', 'Test Operator').valid === false,
+    'Registration rejects passwords under 12 characters'
+  );
+  assert(
+    validateRegistration('user@soc.internal', 'weakpassword12', 'Test Operator').valid === false,
+    'Registration rejects passwords lacking uppercase or special characters'
   );
   assert(
     validateRegistration('user@soc.internal', 'securePass2026!', 'Test Operator').valid === true,
-    'Registration accepts passwords with 8 or more characters'
+    'Registration accepts compliant passwords with 12 or more characters'
   );
 
   // Test 2: Detect duplicate email via empty identities array (Supabase email confirmation behavior)
@@ -765,10 +778,11 @@ async function runAuthAndGovernanceTests() {
     'Recovery response is perfectly neutral: identical output regardless of account existence'
   );
 
-  // Test 8.3: Password reset validation rules
+  // Test 8.3: Password reset validation rules aligned with shared 12-char security policy
   function validateNewPassword(pass: string, confirm: string): { valid: boolean; error?: string } {
-    if (!pass || pass.length < 8) {
-      return { valid: false, error: 'Password must be at least 8 characters long.' };
+    const strength = validatePasswordStrength(pass);
+    if (!strength.valid) {
+      return { valid: false, error: strength.error };
     }
     if (pass !== confirm) {
       return { valid: false, error: 'Passwords do not match. Please re-enter your confirmation password.' };
@@ -776,9 +790,10 @@ async function runAuthAndGovernanceTests() {
     return { valid: true };
   }
 
-  assert(validateNewPassword('short', 'short').valid === false, 'Password reset rejects passwords under 8 characters');
+  assert(validateNewPassword('Short!1', 'Short!1').valid === false, 'Password reset rejects passwords under 12 characters');
+  assert(validateNewPassword('weakpassword12', 'weakpassword12').valid === false, 'Password reset rejects passwords missing uppercase or special characters');
   assert(validateNewPassword('ValidPassword123!', 'MismatchedPassword123!').valid === false, 'Password reset rejects mismatched confirmation');
-  assert(validateNewPassword('ValidPassword123!', 'ValidPassword123!').valid === true, 'Password reset accepts valid matching passwords >= 8 chars');
+  assert(validateNewPassword('ValidPassword123!', 'ValidPassword123!').valid === true, 'Password reset accepts valid matching compliant passwords >= 12 chars');
 
   // Test 8.4: Zero-Trust Account Authorization Gating after Password Reset
   // Password recovery alone must NEVER bypass account status checks or grant workspace access to unapproved users

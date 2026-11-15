@@ -118,14 +118,14 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <FileText className="w-5 h-5 text-purple-400" />
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <FileText className="w-5 h-5 text-purple-600 dark:text-purple-400" />
               Containment & Governance Audit Trail
             </h1>
             {isLive && hasNonSimulatedLogs ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/80">
                 <Database className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                <span>POSTGRESQL AUDIT</span>
+                <span>PERSISTED AUDIT TRAIL</span>
               </span>
             ) : !isLive && hasNonSimulatedLogs ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tracking-wide bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950/70 dark:text-purple-300 dark:border-purple-800/80">
@@ -135,8 +135,14 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({
             ) : (
               <ProvenanceBadge type="synthetic_demo" label="SIMULATED AUDIT" />
             )}
+            {isLoading && logs.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tracking-wide bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950/70 dark:text-purple-300 dark:border-purple-800/80 animate-pulse">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin text-purple-600 dark:text-purple-400" />
+                <span>SYNCING AUDIT...</span>
+              </span>
+            )}
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Tamper-evident, append-only record of platform governance and operational containment procedures.
           </p>
         </div>
@@ -248,10 +254,10 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({
 
       {/* Audit Log Table */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden shadow-xs">
-        <div className="overflow-x-auto">
+        <div className="max-h-[600px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 tracking-wider">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 shadow-[inset_0_-1px_0_0_#e2e8f0] dark:shadow-[inset_0_-1px_0_0_#1e293b]">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 tracking-wider">
                 <th className="py-2.5 px-3">Audit ID</th>
                 <th className="py-2.5 px-3">Timestamp (UTC)</th>
                 <th className="py-2.5 px-3">Action Type</th>
@@ -263,15 +269,37 @@ export const AuditLogViewer: React.FC<AuditLogViewerProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 font-sans">
               {isLoading && logs.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-xs">
-                    <div className="flex flex-col items-center justify-center gap-2 text-purple-600 dark:text-purple-400">
-                      <RefreshCw className="w-5 h-5 animate-spin" />
-                      <span className="font-medium">Loading containment and governance audit trail...</span>
-                      <span className="text-[11px] text-slate-400 font-mono">Querying operational audit records...</span>
-                    </div>
-                  </td>
-                </tr>
+                Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={`audit-skeleton-${idx}`} className="animate-pulse">
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-3 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-4 w-28 bg-purple-100 dark:bg-purple-950/60 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="space-y-1">
+                        <div className="h-3.5 w-24 bg-blue-100 dark:bg-slate-800 rounded" />
+                        <div className="h-2.5 w-16 bg-slate-200 dark:bg-slate-800/60 rounded" />
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="space-y-1">
+                        <div className="h-3.5 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                        <div className="h-2.5 w-14 bg-slate-200 dark:bg-slate-800/60 rounded" />
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="h-3.5 w-44 bg-slate-200 dark:bg-slate-800 rounded" />
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="h-4 w-16 bg-slate-200 dark:bg-slate-800 rounded ml-auto" />
+                    </td>
+                  </tr>
+                ))
               ) : error && logs.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-xs">

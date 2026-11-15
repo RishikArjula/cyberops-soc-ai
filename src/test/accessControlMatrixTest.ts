@@ -174,15 +174,19 @@ export async function runAccessControlMatrixTests(): Promise<{
     }
   });
 
-  test('SOC Analyst is authorized for exactly 7 views (6 knowledge modules + profile)', () => {
+  test('SOC Analyst is authorized for exactly 11 views (6 knowledge modules + 4 operational views + profile)', () => {
     const analystViews = AuthorizationService.ROLE_AUTHORIZED_VIEWS.soc_analyst;
-    assert(analystViews.length === 7, `Expected 7 views for soc_analyst, found ${analystViews.length}`);
+    assert(analystViews.length === 11, `Expected 11 views for soc_analyst, found ${analystViews.length}`);
     assert(analystViews.includes('overview'), 'SOC Analyst must access overview');
     assert(analystViews.includes('strategies'), 'SOC Analyst must access strategies');
     assert(analystViews.includes('analytics'), 'SOC Analyst must access analytics');
     assert(analystViews.includes('log_sources'), 'SOC Analyst must access log_sources');
     assert(analystViews.includes('data_components'), 'SOC Analyst must access data_components');
     assert(analystViews.includes('mitre_explorer'), 'SOC Analyst must access mitre_explorer');
+    assert(analystViews.includes('alerts'), 'SOC Analyst must access alerts');
+    assert(analystViews.includes('investigations'), 'SOC Analyst must access investigations');
+    assert(analystViews.includes('playbooks'), 'SOC Analyst must access playbooks');
+    assert(analystViews.includes('audit'), 'SOC Analyst must access audit');
     assert(analystViews.includes('profile'), 'SOC Analyst must access profile');
   });
 

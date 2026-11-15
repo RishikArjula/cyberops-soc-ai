@@ -120,7 +120,7 @@ export class GeminiCopilotService {
   private customGenerator?: ModelGenerator;
 
   constructor(options: GeminiClientOptions = {}, customGenerator?: ModelGenerator) {
-    this.modelName = options.modelName || process.env.COPILOT_MODEL || 'gemini-3.8-flash';
+    this.modelName = options.modelName || process.env.COPILOT_MODEL || 'gemini-3.1-flash-lite';
     this.timeoutMs = options.timeoutMs || 30000;
     this.maxOutputTokens = options.maxOutputTokens || 2048;
     this.customGenerator = customGenerator;
@@ -138,6 +138,13 @@ export class GeminiCopilotService {
         },
       });
     }
+  }
+
+  /**
+   * Returns the currently configured model identifier.
+   */
+  public getModelName(): string {
+    return this.modelName;
   }
 
   /**

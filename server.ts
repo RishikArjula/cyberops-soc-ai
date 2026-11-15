@@ -12,6 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 import type { CopilotRouterOptions } from './src/server/ai/copilotRouter';
+import type { AccountActivityRouterOptions } from './src/server/activity/accountActivityRouter';
 
 // Ensure TypeScript ESM execution:
 // If invoked via bare `node server.ts` (such as in Cloud Run production container),
@@ -79,6 +80,7 @@ export interface ServerInstance {
 
 export interface CreateServerOptions {
   copilotOptions?: CopilotRouterOptions;
+  accountActivityOptions?: AccountActivityRouterOptions;
 }
 
 export async function createServer(options?: CreateServerOptions): Promise<ServerInstance> {
@@ -103,7 +105,7 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
   const apiRouter = express.Router();
   apiRouter.get('/status', (_req, res) => {
     res.status(200).json({
-      service: 'CyberOps SOC API',
+      service: 'KRYPTRION API',
       status: 'online',
       version: '1.0.0',
     });
@@ -113,6 +115,11 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
   const { createCopilotRouter } = await import('./src/server/ai/copilotRouter');
   const copilotRouter = createCopilotRouter(options?.copilotOptions);
   apiRouter.use('/copilot', copilotRouter);
+
+  // Mount Account Activity verified action router under /api/account-activity
+  const { createAccountActivityRouter } = await import('./src/server/activity/accountActivityRouter');
+  const accountActivityRouter = createAccountActivityRouter(options?.accountActivityOptions);
+  apiRouter.use('/account-activity', accountActivityRouter);
 
   app.use('/api', apiRouter);
 

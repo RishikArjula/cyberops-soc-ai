@@ -64,7 +64,7 @@ async function runServerTests() {
     const resStatus = await fetch(`${devBaseUrl}/api/status`);
     assert(resStatus.status === 200, 'Test 5: Registered route GET /api/status returns HTTP 200');
     const statusBody = await resStatus.json() as { service?: string; status?: string };
-    assert(statusBody.service === 'CyberOps SOC API', 'Test 6: /api/status returns CyberOps SOC service info');
+    assert(statusBody.service === 'KRYPTRION API', 'Test 6: /api/status returns KRYPTRION API service info');
 
     // Test 7: Unregistered API route MUST return 404 JSON, NOT SPA index.html
     const resMissing = await fetch(`${devBaseUrl}/api/nonexistent-endpoint`);

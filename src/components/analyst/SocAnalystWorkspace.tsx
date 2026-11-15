@@ -38,6 +38,7 @@ import { LogSourceExplorerPage } from './knowledge/pages/LogSourceExplorerPage';
 import { DataComponentExplorerPage } from './knowledge/pages/DataComponentExplorerPage';
 import { TechniqueExplorerPage } from './knowledge/pages/TechniqueExplorerPage';
 import { Button } from '../common/Button';
+import { BrandLogo } from '../common/BrandLogo';
 
 export type SocKnowledgeView =
   | 'overview'
@@ -227,16 +228,16 @@ export const SocAnalystWorkspace: React.FC<SocAnalystWorkspaceProps> = ({
   }, [currentView]);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-slate-950 text-slate-100 overflow-y-auto">
+    <div className="flex-1 flex flex-col min-h-0 bg-slate-950 text-slate-100 rounded-xl overflow-hidden border border-slate-800">
       {/* Top Banner & Shared Filter Control Header */}
-      <div className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-xs sticky top-0 z-20 px-6 py-4 space-y-3">
+      <div className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-xs sticky top-0 z-20 px-4 sm:px-6 py-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-slate-800/90 border border-slate-700 rounded-xl shadow-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-slate-800/90 border border-slate-700 rounded-xl shadow-xs shrink-0">
               {viewMeta.icon}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg font-bold text-slate-100 font-heading tracking-tight">
                   {viewMeta.title}
                 </h1>
@@ -249,8 +250,8 @@ export const SocAnalystWorkspace: React.FC<SocAnalystWorkspaceProps> = ({
           </div>
 
           {/* Quick Filter Search & Refresh Actions */}
-          <div className="flex items-center gap-2.5">
-            <div className="relative min-w-[260px]">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
+            <div className="relative w-full sm:w-64 min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -297,7 +298,7 @@ export const SocAnalystWorkspace: React.FC<SocAnalystWorkspaceProps> = ({
       </div>
 
       {/* Main Page Content Body */}
-      <main className="flex-1 p-6 space-y-6">
+      <div className="flex-1 p-4 sm:p-6 space-y-6">
         {error && (
           <div className="p-4 bg-rose-950/50 border border-rose-800 rounded-xl text-rose-200 text-xs flex items-start gap-3">
             <AlertOctagon className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
@@ -318,9 +319,12 @@ export const SocAnalystWorkspace: React.FC<SocAnalystWorkspaceProps> = ({
 
         {isLoading && records.length === 0 ? (
           <div className="py-24 text-center space-y-3">
-            <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
-            <p className="text-sm font-semibold text-slate-300">
-              Querying <code className="font-mono text-indigo-300">public.soc_analyst_knowledge</code>...
+            <div className="flex flex-col items-center gap-3">
+              <BrandLogo variant="emblem" size="md" className="mx-auto animate-pulse" />
+              <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin mx-auto" />
+            </div>
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+              Querying <span className="font-semibold text-indigo-600 dark:text-indigo-300">Detection Strategy Knowledge Base</span>...
             </p>
             <p className="text-xs text-slate-500">
               Aggregating verified tactics, techniques, strategies, analytics, and log sources.
@@ -390,7 +394,7 @@ export const SocAnalystWorkspace: React.FC<SocAnalystWorkspaceProps> = ({
             )}
           </>
         )}
-      </main>
+      </div>
 
       {/* Reusable Record Inspection Modal */}
       {inspectTechniqueId && (

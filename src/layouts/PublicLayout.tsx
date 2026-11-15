@@ -7,7 +7,7 @@ interface PublicLayoutProps {
   onNavigate: (route: PublicRoute) => void;
   onEnterApp?: () => void;
   isAuthenticated: boolean;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }
 
 export const PublicLayout: React.FC<PublicLayoutProps> = ({
@@ -31,7 +31,7 @@ export const PublicLayout: React.FC<PublicLayoutProps> = ({
   }, [currentRoute]);
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#060814] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 relative overflow-x-hidden">
+    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#060814] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 relative overflow-x-clip">
       {/* Cinematic Cyber Background Lighting & Ambient Fog */}
       <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden">
         {/* Subtle Cyber Grid Layer */}

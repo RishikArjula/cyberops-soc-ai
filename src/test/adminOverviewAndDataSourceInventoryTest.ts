@@ -152,18 +152,54 @@ export async function runAdminOverviewAndDataSourceInventoryTests(): Promise<{ p
   // =========================================================================
   console.log('\n[Group 2: Database Connectivity vs. Configuration Checks]');
 
+  // Test 2.0: Deterministic mock environment config overrides for mocked-probe unit tests
+  const TEST_SUPABASE_ENV_OVERRIDES = {
+    url: 'https://test-project.supabase.co',
+    anonKey: 'test-anon-key',
+  };
+
+  // Unconfigured dev resolves cleanly to Local Demo
+  const unconfiguredDevStatus = await checkDatabaseConnectivity(undefined, {
+    url: undefined,
+    key: undefined,
+    isDev: true,
+    isProd: false,
+  });
+  assert(unconfiguredDevStatus.isConfigured === false, 'Unconfigured dev reports isConfigured = false');
+  assert(unconfiguredDevStatus.isConnected === false, 'Unconfigured dev reports isConnected = false');
+  assert(unconfiguredDevStatus.mode === 'development_demo', 'Unconfigured dev uses development_demo mode');
+  assert(unconfiguredDevStatus.statusBadge === 'Local Demo', 'Unconfigured dev statusBadge is "Local Demo"');
+
+  // Unconfigured production fails closed cleanly
+  const unconfiguredProdStatus = await checkDatabaseConnectivity(undefined, {
+    url: undefined,
+    key: undefined,
+    isDev: false,
+    isProd: true,
+  });
+  assert(unconfiguredProdStatus.isConfigured === false, 'Unconfigured prod reports isConfigured = false');
+  assert(unconfiguredProdStatus.isConnected === false, 'Unconfigured prod reports isConnected = false');
+  assert(unconfiguredProdStatus.mode === 'production_fail_closed', 'Unconfigured prod uses production_fail_closed mode');
+  assert(unconfiguredProdStatus.statusBadge === 'Production Locked', 'Unconfigured prod statusBadge is "Production Locked"');
+
   // Test 2.1: Probe success -> Verified Connected
-  const connectedStatus = await checkDatabaseConnectivity(async () => ({ success: true }));
+  const connectedStatus = await checkDatabaseConnectivity(
+    async () => ({ success: true }),
+    TEST_SUPABASE_ENV_OVERRIDES
+  );
   assert(connectedStatus.isConfigured === true, 'Configured flag is true for active probe');
   assert(connectedStatus.isConnected === true, 'Connected flag is true when probe succeeds');
   assert(connectedStatus.statusBadge === 'Connected', 'Status badge is "Connected"');
   assert(connectedStatus.detail.includes('verified'), 'Detail confirms probe verification');
 
   // Test 2.2: Probe failure -> Configured but Unreachable (Proves URL alone does NOT imply connected!)
-  const unreachableStatus = await checkDatabaseConnectivity(async () => ({
-    success: false,
-    error: 'PostgreSQL connection refused at port 5432',
-  }));
+  const unreachableStatus = await checkDatabaseConnectivity(
+    async () => ({
+      success: false,
+      error: 'PostgreSQL connection refused at port 5432',
+    }),
+    TEST_SUPABASE_ENV_OVERRIDES
+  );
   assert(unreachableStatus.isConfigured === true, 'Configured flag is true when env is present');
   assert(unreachableStatus.isConnected === false, 'Connected flag is FALSE when probe fails');
   assert(unreachableStatus.statusBadge === 'Unreachable', 'Status badge is "Unreachable" when probe fails');
@@ -175,7 +211,7 @@ export async function runAdminOverviewAndDataSourceInventoryTests(): Promise<{ p
   // Test 2.3: Probe exception -> Handled safely without unhandled rejection
   const exceptionStatus = await checkDatabaseConnectivity(async () => {
     throw new Error('DNS resolution timeout');
-  });
+  }, TEST_SUPABASE_ENV_OVERRIDES);
   assert(exceptionStatus.isConnected === false, 'Connected flag is FALSE when probe throws');
   assert(exceptionStatus.statusBadge === 'Unreachable', 'Exception safely mapped to Unreachable');
 

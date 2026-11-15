@@ -16,8 +16,14 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { UserRole, DEMO_PERSONAS } from '../../types/auth';
+import {
+  UserRole,
+  DEMO_PERSONAS,
+  MIN_PASSWORD_LENGTH,
+  validatePasswordStrength,
+} from '../../types/auth';
 import { isSupabaseConfigured } from '../../lib/supabaseClient';
+import { BrandLogo } from '../common/BrandLogo';
 
 export type AuthPageMode = 'signin' | 'register' | 'forgot_password' | 'reset_password' | 'confirmation';
 
@@ -205,8 +211,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    if (regPassword.length < 8) {
-      setErrorMessage('Password must be at least 8 characters long.');
+    const regPasswordValidation = validatePasswordStrength(regPassword);
+    if (!regPasswordValidation.valid) {
+      setErrorMessage(
+        regPasswordValidation.error || 'Password does not meet KRYPTRION security requirements.'
+      );
       return;
     }
 
@@ -259,8 +268,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    if (newPassword.length < 8) {
-      setErrorMessage('Password must be at least 8 characters long.');
+    const resetPasswordValidation = validatePasswordStrength(newPassword);
+    if (!resetPasswordValidation.valid) {
+      setErrorMessage(
+        resetPasswordValidation.error || 'Password does not meet KRYPTRION security requirements.'
+      );
       return;
     }
 
@@ -310,20 +322,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
         <div className="space-y-6 relative z-10">
           {/* Card Top Brand & Title */}
-          <div className="text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-purple-950/80 border border-purple-500/40 text-cyan-400 shadow-[0_0_20px_rgba(168,85,247,0.35)] mb-1">
-              <Shield className="w-6 h-6" />
-            </div>
+          <div className="text-center space-y-2.5">
+            <BrandLogo
+              variant="stacked"
+              size="lg"
+              badge="AI SOC PLATFORM"
+              badgeClassName="text-[9px] leading-none self-center"
+              className="mx-auto"
+            />
             <div>
-              <div className="flex items-center justify-center gap-2">
-                <h2 className="font-heading font-extrabold tracking-wider text-xl text-slate-900 dark:text-white leading-none">
-                  KRYPTRION
-                </h2>
-                <span className="text-[9px] font-mono font-medium tracking-tight uppercase px-1.5 py-0.5 rounded bg-purple-950/70 text-cyan-300/85 border border-purple-600/40 leading-none inline-flex items-center self-center shadow-xs">
-                  AI SOC PLATFORM
-                </span>
-              </div>
-              <p className="text-[11px] font-semibold text-purple-700 dark:text-cyan-400 tracking-wide mt-0.5">
+              <p className="text-[11px] font-semibold text-purple-700 dark:text-cyan-400 tracking-wide">
                 See the Threat. Understand the Risk. Respond Smarter.
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-sans">
@@ -604,7 +612,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Password (Min 8 Characters)
+                  Password (Min {MIN_PASSWORD_LENGTH} Characters)
                 </label>
                 <div className="relative">
                   <input
@@ -624,6 +632,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  Requires at least {MIN_PASSWORD_LENGTH} characters, uppercase, lowercase, number, special character, and no leading/trailing spaces.
+                </p>
               </div>
 
               <div>
@@ -754,7 +765,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   Set New Secure Password
                 </div>
                 <p className="text-slate-600 dark:text-slate-400 font-sans leading-normal">
-                  Configure a new access password for your Kryptrion account. Passwords must meet enterprise complexity standards (minimum 8 characters).
+                  Configure a new access password for your KRYPTRION account. Passwords must meet enterprise complexity standards (minimum {MIN_PASSWORD_LENGTH} characters with uppercase, lowercase, number, and special character, and no leading/trailing whitespace).
                 </p>
               </div>
 
@@ -794,7 +805,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      New Password (Min 8 Characters)
+                      New Password (Min {MIN_PASSWORD_LENGTH} Characters)
                     </label>
                     <div className="relative">
                       <input

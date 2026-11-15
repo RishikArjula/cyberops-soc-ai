@@ -44,22 +44,26 @@ assert(
   'Test 3: src/index.css explicitly sets root color-scheme for light and dark modes'
 );
 
-// 3. Verify ThemeToggle.tsx defaults to light and synchronizes with localStorage & root class
+// 3. Verify shared ThemeContext & ThemeToggle default to light and synchronize with localStorage & root class
+const themeContextPath = path.resolve(process.cwd(), 'src/context/ThemeContext.tsx');
+const themeContextContent = fs.readFileSync(themeContextPath, 'utf8');
 const themeTogglePath = path.resolve(process.cwd(), 'src/components/common/ThemeToggle.tsx');
 const themeToggleContent = fs.readFileSync(themeTogglePath, 'utf8');
 
 assert(
-  themeToggleContent.includes("return 'light'") &&
-  themeToggleContent.includes("localStorage.getItem('theme_preference')"),
-  'Test 4: ThemeToggle defaults to light mode when no preference is stored'
+  themeContextContent.includes("return 'light';") &&
+  themeContextContent.includes("export const THEME_STORAGE_KEY = 'theme_preference';") &&
+  themeToggleContent.includes('useTheme()'),
+  'Test 4: ThemeContext defaults to light mode when no preference is stored and ThemeToggle consumes shared useTheme()'
 );
 
 assert(
-  themeToggleContent.includes("root.classList.add('dark')") &&
-  themeToggleContent.includes("root.classList.remove('light')") &&
-  themeToggleContent.includes("root.classList.add('light')") &&
-  themeToggleContent.includes("root.classList.remove('dark')"),
-  'Test 5: ThemeToggle properly syncs document.documentElement classes on theme change'
+  themeContextContent.includes("root.classList.add('dark')") &&
+  themeContextContent.includes("root.classList.remove('light')") &&
+  themeContextContent.includes("root.classList.add('light')") &&
+  themeContextContent.includes("root.classList.remove('dark')") &&
+  themeContextContent.includes("window.addEventListener('storage'"),
+  'Test 5: ThemeContext properly syncs document.documentElement classes and cross-tab storage events'
 );
 
 // 4. Verify compiled distribution CSS binds dark: variants to .dark selector

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ShieldAlert,
   AlertTriangle,
@@ -95,6 +95,23 @@ export const ImprovementRecommendationsView: React.FC<ImprovementRecommendations
   const [implementError, setImplementError] = useState<string | null>(null);
   const [isUpdatingImpl, setIsUpdatingImpl] = useState(false);
   const [sigmaValidation, setSigmaValidation] = useState<RuleValidationResult | null>(null);
+
+  useEffect(() => {
+    const isAnyModalOpen = isSubmitModalOpen || Boolean(implementModal.rec);
+    if (!isAnyModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!isSubmitting) setIsSubmitModalOpen(false);
+        if (!isUpdatingImpl) setImplementModal({ rec: null, targetStatus: null });
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSubmitModalOpen, implementModal.rec, isSubmitting, isUpdatingImpl]);
 
   const filteredCatalogRecommendations = useMemo(() => {
     return recommendations.filter((rec) => {
@@ -468,7 +485,7 @@ export const ImprovementRecommendationsView: React.FC<ImprovementRecommendations
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="max-h-[500px] overflow-y-auto overflow-x-auto space-y-3 pr-1">
               {filteredCatalogRecommendations.map((rec) => {
                 const alreadySubmitted = isAlreadySubmitted(
                   rec.techniqueId,
@@ -627,7 +644,7 @@ export const ImprovementRecommendationsView: React.FC<ImprovementRecommendations
               </p>
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="max-h-[500px] overflow-y-auto overflow-x-auto space-y-4 pr-1">
               {filteredActiveRecommendations.map((rec) => (
                 <div
                   key={rec.id}
@@ -755,8 +772,14 @@ export const ImprovementRecommendationsView: React.FC<ImprovementRecommendations
 
       {/* SUBMISSION MODAL */}
       {isSubmitModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => !isSubmitting && setIsSubmitModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Send className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
@@ -911,8 +934,14 @@ export const ImprovementRecommendationsView: React.FC<ImprovementRecommendations
 
       {/* IMPLEMENTATION / PROGRESS MODAL */}
       {implementModal.rec && implementModal.targetStatus && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => !isUpdatingImpl && setImplementModal({ rec: null, targetStatus: null })}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <FileCode2 className="w-4 h-4 text-blue-600 dark:text-cyan-400" />

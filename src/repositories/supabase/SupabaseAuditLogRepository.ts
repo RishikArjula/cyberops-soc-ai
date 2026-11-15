@@ -503,7 +503,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
     let query = client
       .from('audit_logs')
       .select('*')
-      .eq('target_resource', action.targetEmail)
+      .eq('target_resource', action.targetEmail.trim().toLowerCase())
       .eq('audit_category', 'platform')
       .eq('action_type', action.actionType)
       .eq('actor_id', admin.id);

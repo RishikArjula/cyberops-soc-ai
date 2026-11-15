@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ShieldAlert,
   AlertTriangle,
@@ -59,6 +59,23 @@ export const DetectionRecommendationsTriageView: React.FC<DetectionRecommendatio
   const [feedbackText, setFeedbackText] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!actionModal.type) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        setActionModal({ type: null, rec: null });
+        setFeedbackText('');
+        setActionError(null);
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [actionModal.type, isSubmitting]);
 
   const filteredRecommendations = useMemo(() => {
     let list = [...recommendations];
@@ -483,7 +500,7 @@ export const DetectionRecommendationsTriageView: React.FC<DetectionRecommendatio
                     Updated: {new Date(selectedRec.updatedAt).toLocaleString()}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {/* Actions for proposed / clarification_requested */}
                     {(selectedRec.status === 'proposed' || selectedRec.status === 'clarification_requested') && (
                       <>
@@ -549,8 +566,16 @@ export const DetectionRecommendationsTriageView: React.FC<DetectionRecommendatio
 
       {/* Confirmation / Feedback Modal */}
       {actionModal.type && actionModal.rec && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => {
+            if (!isSubmitting) handleCloseActionModal();
+          }}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 {actionModal.type === 'accept' && <Check className="w-4 h-4 text-emerald-500" />}

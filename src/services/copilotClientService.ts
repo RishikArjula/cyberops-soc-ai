@@ -1,5 +1,5 @@
 /**
- * CyberOps SOC — Client-Side AI Security Copilot Service
+ * KRYPTRION — Client-Side AI Security Copilot Service
  *
  * Communicates exclusively with the authoritative server-side endpoint:
  *   POST /api/copilot/chat
@@ -115,7 +115,7 @@ export async function sendCopilotMessage(
     throw new CopilotClientError({
       status: 0,
       code: 'NETWORK_FAILURE',
-      message: 'Network error: Unable to reach CyberOps SOC Copilot service.',
+      message: 'Network error: Unable to reach KRYPTRION Copilot service.',
     });
   }
 

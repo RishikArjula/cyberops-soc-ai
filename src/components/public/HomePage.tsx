@@ -23,6 +23,7 @@ import { SeverityIndicator } from '../common/SeverityIndicator';
 import { CyberShieldHero } from './CyberShieldHero';
 import { CyberServiceCards } from './CyberServiceCards';
 import { CyberLockIllustration } from './CyberLockIllustration';
+import { BrandLogo } from '../common/BrandLogo';
 
 interface HomePageProps {
   onNavigate: (route: PublicRoute) => void;
@@ -50,7 +51,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         {/* Quiet Kicker Label */}
         <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/90 dark:bg-purple-950/60 border border-purple-200/90 dark:border-purple-500/40 text-xs font-mono font-medium text-purple-700 dark:text-purple-300 shadow-xs">
-          <Shield className="w-3.5 h-3.5 text-purple-700 dark:text-cyan-400" />
+          <BrandLogo variant="emblem" size="xs" />
           <span>KRYPTRION &bull; AI SECURITY OPERATIONS PLATFORM</span>
         </div>
 
@@ -314,7 +315,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="text-purple-700 dark:text-cyan-400 font-mono font-bold text-xs tracking-wider">STEP 01</div>
             <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-slate-100">Telemetry Ingestion</h4>
             <p className="text-xs text-slate-600 dark:text-slate-400 font-sans leading-relaxed">
-              Sysmon Event ID 10, PowerShell ScriptBlock logs, and synthetic network flow records formatted to the CIC-IDS2017 schema are ingested with structured timestamps.
+              Sysmon Event ID 10, PowerShell ScriptBlock logs, and structured network flow telemetry records are ingested with verified forensic timestamps.
             </p>
           </div>
 
@@ -348,17 +349,17 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="px-4 sm:px-6 max-w-7xl mx-auto space-y-6">
         <div className="text-center space-y-2 max-w-2xl mx-auto">
           <span className="text-[11px] font-mono uppercase text-purple-700 dark:text-purple-400 font-bold tracking-wider">
-            OPERATIONAL ROLES
+            OPERATIONAL & GOVERNANCE ROLES
           </span>
           <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-slate-100">
             Tailored Workspaces for Each Defender
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Three primary operational workspaces with strict data scoping and authorization boundaries.
+            Four tier-isolated workspaces: three operational defender roles and a dedicated platform governance role with strict zero-trust scoping.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           <div className="p-6 rounded-2xl bg-white dark:bg-[#090d22] border border-slate-200/90 dark:border-cyan-500/30 shadow-xs hover:border-cyan-500/70 hover:shadow-[0_8px_24px_rgba(6,182,212,0.18)] transition-all duration-300 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-mono font-bold text-purple-700 dark:text-cyan-400 uppercase">TIER 1/2</span>
@@ -395,6 +396,19 @@ export const HomePage: React.FC<HomePageProps> = ({
             <h3 className="text-base font-bold font-heading text-slate-900 dark:text-slate-100">IT Operations</h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 font-sans leading-relaxed">
               Review assigned remediation tasks, follow authorized containment procedures, verify offline snapshot integrity, and track operational recovery.
+            </p>
+          </div>
+
+          <div className="p-6 rounded-2xl bg-white dark:bg-[#090d22] border border-slate-200/90 dark:border-purple-500/30 shadow-xs hover:border-purple-500/70 hover:shadow-[0_8px_24px_rgba(168,85,247,0.18)] transition-all duration-300 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-mono font-bold text-purple-700 dark:text-purple-400 uppercase">GOVERNANCE</span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                PLATFORM ADMIN
+              </span>
+            </div>
+            <h3 className="text-base font-bold font-heading text-slate-900 dark:text-slate-100">Super Admin</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 font-sans leading-relaxed">
+              Manage operator onboarding, approve pending roles, and inspect tamper-evident audit ledgers with zero access to private operational alerts.
             </p>
           </div>
         </div>

@@ -19,7 +19,7 @@
     font-family: var(--font-sans);
     background-color: #F4F6FB;
     color: #0f172a;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   :root.dark body,

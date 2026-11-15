@@ -3,6 +3,8 @@ import { Shield, Clock, UserCheck } from 'lucide-react';
 import { UserRole, ROLE_METADATA } from '../../types/auth';
 import { ThemeToggle } from '../common/ThemeToggle';
 
+import { formatTimeIST } from '../../utils/timeUtils';
+
 interface NavbarProps {
   currentRole: UserRole;
   onRoleChange: (role: UserRole) => void;
@@ -16,12 +18,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   alertCount,
   criticalCount,
 }) => {
-  const [utcTime, setUtcTime] = useState<string>('');
+  const [istTime, setIstTime] = useState<string>('');
 
   useEffect(() => {
     const updateTime = () => {
-      const now = new Date();
-      setUtcTime(now.toUTCString().slice(17, 25) + ' UTC');
+      setIstTime(formatTimeIST(new Date()));
     };
     updateTime();
     const interval = setInterval(updateTime, 1000);
@@ -51,7 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="hidden lg:flex items-center gap-4 text-xs font-mono">
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-950 rounded border border-slate-800">
             <Clock className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="text-slate-300">{utcTime || '00:00:00 UTC'}</span>
+            <span className="text-slate-300">{istTime || '--:--:-- IST'}</span>
           </div>
 
           <div className="flex items-center gap-2 px-2.5 py-1 bg-slate-950 rounded border border-slate-800">

@@ -25,10 +25,15 @@ import { UserProfile, UserRole, ROLE_METADATA } from '../../types/auth';
 import { AuditLogEntry } from '../../types/audit';
 import { Modal } from '../common/Modal';
 import {
+  validateApproval,
+  validateRejection,
   validateRoleChange,
   validateSuspension,
   validateReactivation,
   validateDeactivation,
+  applyGovernanceRpcResultToProfile,
+  AdminGovernanceAction,
+  AdminGovernProfileRpcResult,
   isLastSuperAdmin,
   OPERATIONAL_ROLES,
 } from '../../services/adminGovernanceService';
@@ -52,6 +57,16 @@ import {
 
 interface PlatformAdminDashboardProps {
   currentUser: UserProfile;
+}
+
+function isValidGovernanceRpcResult(data: unknown): data is AdminGovernProfileRpcResult {
+  return (
+    Boolean(data) &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    typeof (data as AdminGovernProfileRpcResult).id === 'string' &&
+    (data as AdminGovernProfileRpcResult).id.trim().length > 0
+  );
 }
 
 const INITIAL_DEV_PROFILES: UserProfile[] = [
@@ -212,6 +227,9 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
             approvedBy: r.approved_by,
             approvedAt: r.approved_at,
             createdAt: r.created_at,
+            lastAuditId: r.last_audit_id || undefined,
+            platformUserId: r.platform_user_id ?? null,
+            lastLoginAt: r.last_login_at ?? null,
           }));
           setProfiles(mapped);
           setProfilesError(null);
@@ -329,61 +347,58 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
     setSelectedRoles((prev) => ({ ...prev, [userId]: role }));
   };
 
+  const clearSelectedRole = (userId: string) => {
+    setSelectedRoles((prev) => {
+      if (!(userId in prev)) return prev;
+      const next = { ...prev };
+      delete next[userId];
+      return next;
+    });
+  };
+
   const handleApprove = async (targetUser: UserProfile) => {
     setFeedback(null);
 
-    // Defense-in-depth: Anti-self-approval guard
-    if (targetUser.id === currentUser.id) {
-      setFeedback({
-        type: 'error',
-        message: 'Security Policy Violation: Administrators cannot approve themselves.',
-      });
-      return;
-    }
-
     const assignedRole = selectedRoles[targetUser.id] || targetUser.role || 'soc_analyst';
-
-    // Defense-in-depth: Anti-privilege-escalation
-    if (assignedRole === 'super_admin') {
+    const validation = validateApproval(currentUser, targetUser, assignedRole);
+    if (!validation.valid) {
       setFeedback({
         type: 'error',
-        message: 'Security Policy Violation: Super Admin roles cannot be assigned through user governance.',
+        message: validation.error || 'Account approval invalid.',
       });
       return;
     }
 
     setActionLoading((prev) => ({ ...prev, [targetUser.id]: true }));
 
+    const actionJustification = `Access approved by Super Admin ${currentUser.callsign}. Assigned role: ${assignedRole.toUpperCase()}`;
+    let rpcResult: AdminGovernProfileRpcResult | null = null;
     let lastAuditId: string | undefined;
 
     try {
       if (isSupabaseConfigured() && supabase) {
-        const { data, error } = await supabase
-          .from('user_profiles')
-          .update({
-            account_status: 'approved',
-            role: assignedRole,
-            approved_by: currentUser.id,
-            approved_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', targetUser.id)
-          .select();
+        const { data, error } = await supabase.rpc('admin_govern_user_profile', {
+          p_target_user_id: targetUser.id,
+          p_action: 'approve' satisfies AdminGovernanceAction,
+          p_new_role: assignedRole,
+          p_justification: actionJustification,
+        });
 
         if (error) {
-          setFeedback({ type: 'error', message: `Database update failed: ${error.message}` });
+          setFeedback({ type: 'error', message: `Database governance RPC failed: ${error.message}` });
           return;
         }
 
-        if (!data || data.length === 0) {
+        if (!isValidGovernanceRpcResult(data)) {
           setFeedback({
             type: 'error',
-            message: 'Database update affected 0 rows. You may lack permission to approve this profile.',
+            message: 'Database governance RPC returned an invalid response payload. You may lack permission to approve this profile.',
           });
           return;
         }
 
-        lastAuditId = data[0]?.last_audit_id;
+        rpcResult = data;
+        lastAuditId = rpcResult.last_audit_id ?? undefined;
       }
 
       // Record and verify platform governance audit log
@@ -393,7 +408,7 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
         await auditRepo.recordGovernanceAction(currentUser, {
           actionType: 'unlock_account',
           targetEmail: targetUser.email,
-          justification: `Access approved by Super Admin ${currentUser.callsign}. Assigned role: ${assignedRole.toUpperCase()}`,
+          justification: actionJustification,
           systemNote: `Operator account ${targetUser.email} approved by Super Admin ${currentUser.id}.`,
           expectedAuditId: lastAuditId,
         });
@@ -404,19 +419,23 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
 
       // Update local state (do not roll back profile update per explicit instructions)
       setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === targetUser.id
-            ? {
-                ...p,
-                accountStatus: 'approved',
-                role: assignedRole,
-                approvedBy: currentUser.id,
-                approvedAt: new Date().toISOString(),
-                lastAuditId: lastAuditId || p.lastAuditId,
-              }
-            : p
-        )
+        prev.map((p) => {
+          if (p.id !== targetUser.id) return p;
+          if (rpcResult) {
+            return applyGovernanceRpcResultToProfile(p, rpcResult);
+          }
+          return {
+            ...p,
+            accountStatus: 'approved',
+            role: assignedRole,
+            title: p.title === 'Pending Operator' ? ROLE_METADATA[assignedRole].label : p.title,
+            approvedBy: currentUser.id,
+            approvedAt: new Date().toISOString(),
+            lastAuditId: lastAuditId || p.lastAuditId,
+          };
+        })
       );
+      clearSelectedRole(targetUser.id);
 
       if (auditConfirmed) {
         setFeedback({
@@ -440,58 +459,45 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
   const handleReject = async (targetUser: UserProfile) => {
     setFeedback(null);
 
-    // Defense-in-depth: Anti-self-demotion
-    if (targetUser.id === currentUser.id) {
+    const validation = validateRejection(currentUser, targetUser, profiles);
+    if (!validation.valid) {
       setFeedback({
         type: 'error',
-        message: 'Security Policy Violation: Administrators cannot reject or disable their own account.',
+        message: validation.error || 'Account rejection invalid.',
       });
       return;
     }
 
-    // Protect last super admin
-    if (targetUser.role === 'super_admin') {
-      const adminCount = profiles.filter(
-        (p) => p.role === 'super_admin' && p.accountStatus === 'approved' && p.id !== targetUser.id
-      ).length;
-      if (adminCount < 1) {
-        setFeedback({
-          type: 'error',
-          message: 'Security Policy Violation: Cannot reject or disable the last active Super Admin.',
-        });
-        return;
-      }
-    }
-
     setActionLoading((prev) => ({ ...prev, [targetUser.id]: true }));
 
+    const actionJustification = `Access request rejected by Super Admin ${currentUser.callsign}.`;
+    let rpcResult: AdminGovernProfileRpcResult | null = null;
     let lastAuditId: string | undefined;
 
     try {
       if (isSupabaseConfigured() && supabase) {
-        const { data, error } = await supabase
-          .from('user_profiles')
-          .update({
-            account_status: 'rejected',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', targetUser.id)
-          .select();
+        const { data, error } = await supabase.rpc('admin_govern_user_profile', {
+          p_target_user_id: targetUser.id,
+          p_action: 'reject' satisfies AdminGovernanceAction,
+          p_new_role: null,
+          p_justification: actionJustification,
+        });
 
         if (error) {
-          setFeedback({ type: 'error', message: `Database update failed: ${error.message}` });
+          setFeedback({ type: 'error', message: `Database governance RPC failed: ${error.message}` });
           return;
         }
 
-        if (!data || data.length === 0) {
+        if (!isValidGovernanceRpcResult(data)) {
           setFeedback({
             type: 'error',
-            message: 'Database update affected 0 rows. You may lack permission to reject this profile.',
+            message: 'Database governance RPC returned an invalid response payload. You may lack permission to reject this profile.',
           });
           return;
         }
 
-        lastAuditId = data[0]?.last_audit_id;
+        rpcResult = data;
+        lastAuditId = rpcResult.last_audit_id ?? undefined;
       }
 
       // Record and verify platform governance audit log
@@ -501,7 +507,7 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
         await auditRepo.recordGovernanceAction(currentUser, {
           actionType: 'lock_account',
           targetEmail: targetUser.email,
-          justification: `Access request rejected by Super Admin ${currentUser.callsign}.`,
+          justification: actionJustification,
           systemNote: `Access request rejected for ${targetUser.email}.`,
           expectedAuditId: lastAuditId,
         });
@@ -512,7 +518,17 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
 
       // Update local state (do not roll back profile update per explicit instructions)
       setProfiles((prev) =>
-        prev.map((p) => (p.id === targetUser.id ? { ...p, accountStatus: 'rejected', lastAuditId: lastAuditId || p.lastAuditId } : p))
+        prev.map((p) => {
+          if (p.id !== targetUser.id) return p;
+          if (rpcResult) {
+            return applyGovernanceRpcResultToProfile(p, rpcResult);
+          }
+          return {
+            ...p,
+            accountStatus: 'rejected',
+            lastAuditId: lastAuditId || p.lastAuditId,
+          };
+        })
       );
 
       if (auditConfirmed) {
@@ -520,6 +536,7 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
           type: 'success',
           message: `Access request for ${targetUser.name} (${targetUser.email}) was rejected.`,
         });
+        fetchAdminAuditLogs();
       } else {
         setFeedback({
           type: 'error',
@@ -609,44 +626,49 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
     setActionLoading((prev) => ({ ...prev, [targetUser.id]: true }));
     setGovernanceModal((prev) => ({ ...prev, isOpen: false }));
 
+    let actionJustification = justification.trim();
+    let systemNote = '';
+
+    if (action === 'change_role' && newRole) {
+      actionJustification = `Operational role changed to ${ROLE_METADATA[newRole].label} by Super Admin ${currentUser.callsign}.`;
+      systemNote = `Role for ${targetUser.email} changed from ${targetUser.role || 'unassigned'} to ${newRole}.`;
+    } else if (action === 'suspend') {
+      systemNote = `Operational account ${targetUser.email} suspended by Super Admin ${currentUser.callsign}.`;
+    } else if (action === 'reactivate') {
+      actionJustification = `Account reactivated by Super Admin ${currentUser.callsign}.`;
+      systemNote = `Operational account ${targetUser.email} reactivated to approved status.`;
+    } else if (action === 'deactivate') {
+      systemNote = `Operational account ${targetUser.email} deactivated with data retention. Zero database rows deleted.`;
+    }
+
+    let rpcResult: AdminGovernProfileRpcResult | null = null;
     let lastAuditId: string | undefined;
 
     try {
       if (isSupabaseConfigured() && supabase) {
-        const updatePayload: Record<string, any> = {
-          updated_at: new Date().toISOString(),
-        };
-
-        if (action === 'change_role' && newRole) {
-          updatePayload.role = newRole;
-        } else if (action === 'suspend' || action === 'deactivate') {
-          updatePayload.account_status = 'disabled';
-        } else if (action === 'reactivate') {
-          updatePayload.account_status = 'approved';
-          updatePayload.approved_by = currentUser.id;
-          updatePayload.approved_at = new Date().toISOString();
-        }
-
-        const { data, error } = await supabase
-          .from('user_profiles')
-          .update(updatePayload)
-          .eq('id', targetUser.id)
-          .select();
+        const rpcAction: AdminGovernanceAction = action;
+        const { data, error } = await supabase.rpc('admin_govern_user_profile', {
+          p_target_user_id: targetUser.id,
+          p_action: rpcAction,
+          p_new_role: action === 'change_role' ? (newRole ?? null) : null,
+          p_justification: actionJustification,
+        });
 
         if (error) {
-          setFeedback({ type: 'error', message: `Database update failed: ${error.message}` });
+          setFeedback({ type: 'error', message: `Database governance RPC failed: ${error.message}` });
           return;
         }
 
-        if (!data || data.length === 0) {
+        if (!isValidGovernanceRpcResult(data)) {
           setFeedback({
             type: 'error',
-            message: 'Database update affected 0 rows. You may lack permission to update this profile.',
+            message: 'Database governance RPC returned an invalid response payload. You may lack permission to update this profile.',
           });
           return;
         }
 
-        lastAuditId = data[0]?.last_audit_id;
+        rpcResult = data;
+        lastAuditId = rpcResult.last_audit_id ?? undefined;
       }
 
       // Record governance action in audit trail
@@ -654,23 +676,13 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
       let auditErrorMsg = '';
       try {
         let actionType: 'unlock_account' | 'lock_account' = 'unlock_account';
-        let actionJustification = justification.trim();
-        let systemNote = '';
-
-        if (action === 'change_role' && newRole) {
-          actionType = 'unlock_account';
-          actionJustification = `Operational role changed to ${ROLE_METADATA[newRole].label} by Super Admin ${currentUser.callsign}.`;
-          systemNote = `Role for ${targetUser.email} changed from ${targetUser.role} to ${newRole}.`;
-        } else if (action === 'suspend') {
+        if (action === 'change_role') {
+          const resultingStatus = rpcResult?.account_status ?? targetUser.accountStatus;
+          actionType = resultingStatus === 'approved' ? 'unlock_account' : 'lock_account';
+        } else if (action === 'suspend' || action === 'deactivate') {
           actionType = 'lock_account';
-          systemNote = `Operational account ${targetUser.email} suspended by Super Admin ${currentUser.callsign}.`;
-        } else if (action === 'reactivate') {
+        } else {
           actionType = 'unlock_account';
-          actionJustification = `Account reactivated by Super Admin ${currentUser.callsign}.`;
-          systemNote = `Operational account ${targetUser.email} reactivated to approved status.`;
-        } else if (action === 'deactivate') {
-          actionType = 'lock_account';
-          systemNote = `Operational account ${targetUser.email} deactivated with data retention. Zero database rows deleted.`;
         }
 
         await auditRepo.recordGovernanceAction(currentUser, {
@@ -689,6 +701,9 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
       setProfiles((prev) =>
         prev.map((p) => {
           if (p.id !== targetUser.id) return p;
+          if (rpcResult) {
+            return applyGovernanceRpcResultToProfile(p, rpcResult);
+          }
           if (action === 'change_role' && newRole) {
             return { ...p, role: newRole, lastAuditId: lastAuditId || p.lastAuditId };
           }
@@ -707,6 +722,10 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
           return p;
         })
       );
+
+      if (action === 'change_role') {
+        clearSelectedRole(targetUser.id);
+      }
 
       const successMsg =
         action === 'change_role' && newRole
@@ -831,7 +850,7 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
                 )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 font-sans max-w-xl">
-                PostgreSQL singleton lock (<code className="font-mono text-purple-700 dark:text-purple-300">public.platform_bootstrap_state</code> row ID 1) enforces that initial Super Admin bootstrap is irreversible, immutable, and strictly one-time.
+                PostgreSQL singleton lock (<span className="font-mono text-purple-700 dark:text-purple-300 font-semibold">platform bootstrap state hardware lock</span>) enforces that initial Super Admin bootstrap is irreversible, immutable, and strictly one-time.
               </p>
             </div>
           </div>
@@ -1004,7 +1023,7 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
         )}
 
         {/* User Approval Table */}
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <div className="max-h-[560px] overflow-y-auto overflow-x-auto divide-y divide-slate-200 dark:divide-slate-800">
           {filteredProfiles.length === 0 ? (
             <div className="p-8 text-center space-y-2">
               <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />

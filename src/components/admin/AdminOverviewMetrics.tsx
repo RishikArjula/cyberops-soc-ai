@@ -533,7 +533,7 @@ export const AdminOverviewMetrics: React.FC<AdminOverviewMetricsProps> = ({
           </div>
 
           <div className="pt-3 mt-4 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Authoritative Source: public.user_profiles</span>
+            <span>Authoritative Source: User Identity Ledger</span>
             <span>RLS Enforced</span>
           </div>
         </div>
@@ -652,10 +652,10 @@ export const AdminOverviewMetrics: React.FC<AdminOverviewMetricsProps> = ({
               Administrative Activity Over Time
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Platform governance actions executed and logged into{' '}
-              <code className="font-mono text-purple-700 dark:text-purple-300">
-                public.audit_logs
-              </code>{' '}
+              Platform governance actions executed and logged into the{' '}
+              <span className="font-semibold text-purple-700 dark:text-purple-300">
+                Platform Audit Ledger
+              </span>{' '}
               (audit_category = &apos;platform&apos;)
             </p>
           </div>
@@ -713,10 +713,10 @@ export const AdminOverviewMetrics: React.FC<AdminOverviewMetricsProps> = ({
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-lg leading-relaxed font-sans">
               Platform governance actions (such as operator account approvals, role reassignments,
-              suspensions, and singleton platform bootstrap) are immutably logged to{' '}
-              <code className="font-mono text-purple-600 dark:text-purple-400">
-                public.audit_logs
-              </code>{' '}
+              suspensions, and singleton platform bootstrap) are immutably logged to the{' '}
+              <span className="font-semibold text-purple-600 dark:text-purple-400">
+                Platform Audit Ledger
+              </span>{' '}
               with <code className="font-mono">audit_category = &apos;platform&apos;</code>.
               Operational alert triage actions are strictly isolated and not commingled here.
             </p>

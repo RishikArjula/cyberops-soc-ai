@@ -3,15 +3,17 @@
  *
  * Manages conversational state, active threat context, loading states,
  * and error transitions for the AI Security Copilot drawer.
+ * Supports automatic intent detection and evidence citations.
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   CopilotContextType,
   CopilotChatRequest,
   CopilotChatResponse,
   CopilotStatusResponse,
+  DetectedIntentMeta,
 } from '../server/ai/types';
 import {
   sendCopilotMessage,
@@ -29,6 +31,9 @@ export interface CopilotMessage {
   entityId?: string;
   isAdvisory?: boolean;
   disclaimer?: string;
+  model?: string;
+  detectedIntent?: DetectedIntentMeta;
+  retrievedCitations?: string[];
   error?: CopilotApiError;
 }
 
@@ -109,12 +114,11 @@ export function useCopilot({
   const sendMessage = useCallback(
     async (
       promptText: string,
-      contextOverride?: { contextType: CopilotContextType; entityId?: string }
+      contextOverride?: { contextType?: CopilotContextType; entityId?: string }
     ) => {
       const cleanPrompt = promptText.trim();
       if (!cleanPrompt || isLoading) return;
 
-      const activeType = contextOverride?.contextType || contextType;
       const activeEntity = contextOverride?.entityId !== undefined ? contextOverride.entityId : entityId;
 
       const userMessageId = `msg-usr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
@@ -123,16 +127,18 @@ export function useCopilot({
         sender: 'user',
         text: cleanPrompt,
         timestamp: new Date().toISOString(),
-        contextType: activeType,
+        contextType: contextOverride?.contextType,
         entityId: activeEntity,
       };
 
       setMessages((prev) => [...prev, userMessage]);
       setIsLoading(true);
 
+      // We send 'auto' as contextType when no explicit override is provided,
+      // letting the backend CopilotIntentDetector infer the category
       const requestPayload: CopilotChatRequest = {
         prompt: cleanPrompt,
-        contextType: activeType,
+        contextType: contextOverride?.contextType || 'auto',
         entityId: activeEntity || undefined,
       };
 
@@ -147,7 +153,7 @@ export function useCopilot({
             sender: 'assistant',
             text: '',
             timestamp: new Date().toISOString(),
-            contextType: activeType,
+            contextType: responseData.contextType,
             entityId: activeEntity,
             error: {
               status: 502,
@@ -169,6 +175,9 @@ export function useCopilot({
           entityId: responseData.entityId,
           isAdvisory: responseData.isAdvisory,
           disclaimer: responseData.disclaimer,
+          model: responseData.model,
+          detectedIntent: responseData.detectedIntent,
+          retrievedCitations: responseData.retrievedCitations,
         };
 
         setMessages((prev) => [...prev, assistantMessage]);
@@ -195,7 +204,7 @@ export function useCopilot({
           sender: 'assistant',
           text: '',
           timestamp: new Date().toISOString(),
-          contextType: activeType,
+          contextType: contextOverride?.contextType || contextType,
           entityId: activeEntity,
           error: errorPayload,
         };

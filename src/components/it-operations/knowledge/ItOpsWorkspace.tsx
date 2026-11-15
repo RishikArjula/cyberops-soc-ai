@@ -17,6 +17,7 @@ import {
 import { ItOpsOverviewPage } from './pages/ItOpsOverviewPage';
 import { TechniquePlatformExplorerPage } from './pages/TechniquePlatformExplorerPage';
 import { MitigationExplorerPage } from './pages/MitigationExplorerPage';
+import { BrandLogo } from '../../common/BrandLogo';
 
 interface ItOpsWorkspaceProps {
   currentView: ItOpsKnowledgeView;
@@ -98,10 +99,13 @@ export const ItOpsWorkspace: React.FC<ItOpsWorkspaceProps> = ({
   if (isLoading) {
     return (
       <div className="py-20 flex flex-col items-center justify-center space-y-4">
-        <RefreshCw className="w-8 h-8 text-amber-500 animate-spin" />
+        <div className="flex flex-col items-center gap-3">
+          <BrandLogo variant="emblem" size="md" className="mx-auto animate-pulse" />
+          <RefreshCw className="w-5 h-5 text-amber-500 animate-spin" />
+        </div>
         <div className="text-center space-y-1">
-          <p className="text-sm font-semibold text-slate-200">
-            Querying public.it_operations_knowledge...
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            Querying IT Operations Defensive Catalog...
           </p>
           <p className="text-xs text-slate-500 font-mono">
             Retrieving verified ATT&CK technique and mitigation records from Supabase
@@ -134,22 +138,22 @@ export const ItOpsWorkspace: React.FC<ItOpsWorkspaceProps> = ({
     <div className="space-y-4">
       {/* Active Filter Chips Bar (when filters are active) */}
       {activeChips.length > 0 && (
-        <div className="p-3 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 shadow-xs">
+        <div className="p-3 bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 shadow-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-mono text-slate-400 uppercase font-bold flex items-center gap-1 mr-1">
-              <Filter className="w-3 h-3 text-amber-400" />
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase font-bold flex items-center gap-1 mr-1">
+              <Filter className="w-3 h-3 text-amber-500 dark:text-amber-400" />
               Active Filters:
             </span>
             {activeChips.map((chip) => (
               <span
                 key={chip.id}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-mono bg-slate-800 text-slate-200 border border-slate-700"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
               >
                 <span>{chip.label}</span>
                 <button
                   type="button"
                   onClick={() => handleRemoveChip(chip)}
-                  className="text-slate-400 hover:text-slate-100 p-0.5 rounded transition"
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-100 p-0.5 rounded transition"
                   aria-label={`Remove filter ${chip.label}`}
                 >
                   <X className="w-3 h-3" />
@@ -159,8 +163,8 @@ export const ItOpsWorkspace: React.FC<ItOpsWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-3 text-xs font-mono">
-            <span className="text-slate-400">
-              Matching <strong className="text-amber-400">{filteredRecords.length}</strong> of{' '}
+            <span className="text-slate-500 dark:text-slate-400">
+              Matching <strong className="text-amber-600 dark:text-amber-400">{filteredRecords.length}</strong> of{' '}
               {records.length} records
             </span>
             <button

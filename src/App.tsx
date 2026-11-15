@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { UserRole, ROLE_METADATA } from './types/auth';
 import { SecurityAlert, AlertStatus } from './types/alert';
 import { MitreTactic, MitreTechnique, MitreMitigation, MitreDefenseCoverage } from './types/mitre';
@@ -41,6 +42,7 @@ import { ItOpsWorkspace } from './components/it-operations/knowledge/ItOpsWorksp
 import { ItOpsKnowledgeView } from './components/it-operations/knowledge/types';
 import { checkAlertClosureEligibility } from './utils/remediationReview';
 import { DetectionRecommendation, CreateRecommendationInput } from './types/recommendation';
+import { BrandLogo } from './components/common/BrandLogo';
 
 // Repository bundle adhering to IAlertRepository, IMITRERepository, IAuditLogRepository, and IDetectionRecommendationRepository
 const { alertRepo, mitreRepo, auditRepo, recommendationRepo, isLive } = getRepositories();
@@ -231,6 +233,8 @@ function AppContent() {
     audit: 0,
     recommendations: 0,
   });
+
+  const mitreLoadedRef = useRef<boolean>(false);
 
   // Selected Alert for Deep Triage Drawer
   const [selectedAlert, setSelectedAlert] = useState<SecurityAlert | null>(null);
@@ -502,34 +506,47 @@ function AppContent() {
     try {
       setIsLoading(true);
 
-      // MITRE Reference data (shared reference read)
-      const [fetchedTactics, fetchedTechniques, fetchedCoverage] = await Promise.all([
-        mitreRepo.getTactics(),
-        mitreRepo.getTechniques(),
-        mitreRepo.getDefenseCoverage(),
-      ]);
-      setTactics(fetchedTactics);
-      setTechniques(fetchedTechniques);
-      setCoverage(fetchedCoverage);
+      // MITRE Reference data (shared reference read - cached once)
+      if (!mitreLoadedRef.current) {
+        const [fetchedTactics, fetchedTechniques, fetchedCoverage] = await Promise.all([
+          mitreRepo.getTactics(),
+          mitreRepo.getTechniques(),
+          mitreRepo.getDefenseCoverage(),
+        ]);
+        setTactics(fetchedTactics);
+        setTechniques(fetchedTechniques);
+        setCoverage(fetchedCoverage);
 
-      const mitIds = Array.from(new Set(fetchedTechniques.flatMap((t) => t.mitigationIds)));
-      const fetchedMits = await Promise.all(
-        mitIds.map((id) => mitreRepo.getMitigationById(id))
-      );
-      setMitigations(fetchedMits.filter(Boolean) as MitreMitigation[]);
+        const mitIds = Array.from(new Set(fetchedTechniques.flatMap((t) => t.mitigationIds)));
+        const fetchedMits = await Promise.all(
+          mitIds.map((id) => mitreRepo.getMitigationById(id))
+        );
+        setMitigations(fetchedMits.filter(Boolean) as MitreMitigation[]);
+        mitreLoadedRef.current = true;
+      }
 
-      // Role-scoped operational data via decoupled fetchers
-      await Promise.all([
-        fetchAlerts(true),
-        fetchTasks(true),
-        fetchAuditLogs(true),
-        fetchRecommendations(true),
-      ]);
+      // Role-scoped operational data via decoupled fetchers - only when authenticated and inside workspace
+      if (isAuthenticated && currentUser && inWorkspace) {
+        const operationalFetches: Promise<any>[] = [];
 
-      if (currentUser?.role === 'soc_analyst') {
-        fetchSocAnalystKnowledge(currentUser)
-          .then((records) => setSocKnowledge(records))
-          .catch((err) => console.error('Failed to load SOC Analyst knowledge:', err));
+        if (currentUser.role === 'soc_analyst') {
+          operationalFetches.push(fetchAlerts(true));
+          fetchSocAnalystKnowledge(currentUser)
+            .then((records) => setSocKnowledge(records))
+            .catch((err) => console.error('Failed to load SOC Analyst knowledge:', err));
+        } else if (currentUser.role === 'security_engineer') {
+          operationalFetches.push(fetchAlerts(true));
+          operationalFetches.push(fetchRecommendations(true));
+          setSocKnowledge([]);
+        } else if (currentUser.role === 'it_operations') {
+          operationalFetches.push(fetchTasks(true));
+          setSocKnowledge([]);
+        } else if (currentUser.role === 'super_admin') {
+          operationalFetches.push(fetchAuditLogs(true));
+          setSocKnowledge([]);
+        }
+
+        await Promise.all(operationalFetches);
       } else {
         setSocKnowledge([]);
       }
@@ -539,7 +556,7 @@ function AppContent() {
     } finally {
       setIsLoading(false);
     }
-  }, [currentUser, fetchAlerts, fetchTasks, fetchAuditLogs, fetchRecommendations]);
+  }, [currentUser, isAuthenticated, inWorkspace, fetchAlerts, fetchTasks, fetchAuditLogs, fetchRecommendations]);
 
   useEffect(() => {
     loadData();
@@ -557,14 +574,16 @@ function AppContent() {
     if (prevNavViewRef.current === workspaceView) return;
     prevNavViewRef.current = workspaceView;
 
-    if (workspaceView === 'tasks') {
+    if (workspaceView === 'tasks' && AuthorizationService.isViewAuthorized(currentUser.role, 'tasks')) {
       fetchTasks();
-    } else if (workspaceView === 'alerts') {
+    } else if (workspaceView === 'alerts' && AuthorizationService.isViewAuthorized(currentUser.role, 'alerts')) {
       fetchAlerts();
-      fetchRecommendations();
-    } else if (workspaceView === 'audit') {
+      if (currentUser.role === 'security_engineer') {
+        fetchRecommendations();
+      }
+    } else if (workspaceView === 'audit' && AuthorizationService.isViewAuthorized(currentUser.role, 'audit')) {
       fetchAuditLogs();
-    } else if (workspaceView === 'mitre') {
+    } else if (workspaceView === 'mitre' && currentUser.role === 'security_engineer') {
       fetchRecommendations();
     }
   }, [workspaceView, inWorkspace, isAuthenticated, currentUser, fetchTasks, fetchAlerts, fetchAuditLogs, fetchRecommendations]);
@@ -661,6 +680,24 @@ function AppContent() {
         } catch {}
       }
       setInWorkspace(false);
+
+      // Invalidate sensitive cached operational data on logout or session invalidation
+      setAlerts([]);
+      setTasks([]);
+      setAuditLogs([]);
+      setRecommendations([]);
+      setSocKnowledge([]);
+      setSelectedAlert(null);
+      setAlertsError(null);
+      setTasksError(null);
+      setAuditError(null);
+      setRecommendationsError(null);
+      inFlightRef.current = {
+        alerts: false,
+        tasks: false,
+        audit: false,
+        recommendations: false,
+      };
 
       // If user attempted to reach a workspace hash while unauthenticated, redirect to login
       if (typeof window !== 'undefined') {
@@ -1044,14 +1081,15 @@ function AppContent() {
   // Prevent public-homepage flash while verifying live session and profile authorization
   if (!isAuthReady && wasInWorkspace && !isViewingPublic) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-200">
-        <div className="flex items-center space-x-3 mb-4">
-          <div className="w-4 h-4 rounded-full bg-cyan-500 animate-ping" />
-          <span className="font-mono text-sm tracking-wider uppercase text-cyan-400">
-            Restoring CyberOps SOC Session...
+      <div className="min-h-screen bg-[#F4F6FB] dark:bg-slate-950 flex flex-col items-center justify-center px-4 text-slate-800 dark:text-slate-200 transition-colors">
+        <BrandLogo variant="stacked" size="lg" className="mb-6" />
+        <div className="flex items-center space-x-3 mb-2">
+          <div className="w-3 h-3 rounded-full bg-purple-600 dark:bg-cyan-500 animate-ping" />
+          <span className="font-mono text-sm tracking-wider uppercase text-purple-700 dark:text-cyan-400">
+            Restoring KRYPTRION Session...
           </span>
         </div>
-        <p className="text-xs text-slate-500 font-mono">
+        <p className="text-xs text-slate-500 dark:text-slate-400 font-mono text-center">
           Verifying cryptographic credentials and operational clearance...
         </p>
       </div>
@@ -1220,6 +1258,8 @@ function AppContent() {
             currentUser={currentUser}
             onCreateTask={handleCreateTask}
             onReviewTask={handleReviewTask}
+            error={alertsError}
+            onRetryAlerts={() => fetchAlerts(true)}
           />
         )}
 
@@ -1402,8 +1442,10 @@ function AppContent() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

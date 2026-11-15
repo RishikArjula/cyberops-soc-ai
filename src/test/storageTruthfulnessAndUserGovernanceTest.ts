@@ -97,16 +97,27 @@ async function runTests() {
   // ---------------------------------------------------------------------------
   console.log('-- Suite 1: Storage Connectivity Truthfulness & State Derivation --');
 
+  const TEST_SUPABASE_ENV_OVERRIDES = {
+    url: 'https://test-project.supabase.co',
+    anonKey: 'test-anon-key',
+  };
+
   // Test 1: Successful probe yields verified connected status
-  const connectedProbe = await checkDatabaseConnectivity(async () => ({ success: true }));
+  const connectedProbe = await checkDatabaseConnectivity(
+    async () => ({ success: true }),
+    TEST_SUPABASE_ENV_OVERRIDES
+  );
   assert(connectedProbe.isConnected === true, 'Successful probe derives isConnected = true');
   assert(connectedProbe.statusBadge === 'Connected', 'Successful probe derives statusBadge = "Connected"');
 
   // Test 2: Failed probe yields unreachable status without throwing unhandled error
-  const unreachableProbe = await checkDatabaseConnectivity(async () => ({
-    success: false,
-    error: 'Connection timeout (ETIMEDOUT 5432)',
-  }));
+  const unreachableProbe = await checkDatabaseConnectivity(
+    async () => ({
+      success: false,
+      error: 'Connection timeout (ETIMEDOUT 5432)',
+    }),
+    TEST_SUPABASE_ENV_OVERRIDES
+  );
   assert(unreachableProbe.isConnected === false, 'Failed probe derives isConnected = false');
   assert(unreachableProbe.statusBadge === 'Unreachable', 'Failed probe derives statusBadge = "Unreachable"');
   assert(
@@ -117,7 +128,7 @@ async function runTests() {
   // Test 3: Network exception in probe derives unreachable safely
   const exceptionProbe = await checkDatabaseConnectivity(async () => {
     throw new Error('CORS / Network socket failure');
-  });
+  }, TEST_SUPABASE_ENV_OVERRIDES);
   assert(exceptionProbe.isConnected === false, 'Exception during probe derives isConnected = false');
   assert(exceptionProbe.statusBadge === 'Unreachable', 'Exception derives statusBadge = "Unreachable"');
 

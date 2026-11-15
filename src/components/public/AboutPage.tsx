@@ -62,10 +62,10 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
       <div className="p-6 sm:p-8 bg-white dark:bg-[#090d24]/90 border border-slate-200/90 dark:border-purple-900/40 rounded-2xl shadow-[0_4px_24px_rgba(15,23,42,0.04)] dark:shadow-[0_0_30px_rgba(139,92,246,0.1)] space-y-5 backdrop-blur-sm">
         <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-heading flex items-center gap-2">
           <Users className="w-4 h-4 text-purple-700 dark:text-cyan-400" />
-          Three Primary Operational Roles
+          Four Distinct User Roles: Operations & Platform Governance
         </h2>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-sans">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-sans">
           <div className="p-5 bg-[#F8FAFD] dark:bg-[#0c102a] border border-slate-200/90 dark:border-cyan-500/30 rounded-xl space-y-2">
             <span className="font-mono font-bold text-purple-700 dark:text-cyan-400 text-[11px] block">ROLE 01</span>
             <h4 className="font-bold text-slate-900 dark:text-slate-100 font-heading text-sm">SOC Analyst</h4>
@@ -87,6 +87,14 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
             <h4 className="font-bold text-slate-900 dark:text-slate-100 font-heading text-sm">IT Operations Team</h4>
             <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
               Executes authorized containment tasks, restores affected assets, verifies snapshot integrity, and documents operational recovery.
+            </p>
+          </div>
+
+          <div className="p-5 bg-[#F8FAFD] dark:bg-[#0c102a] border border-slate-200/90 dark:border-purple-500/30 rounded-xl space-y-2">
+            <span className="font-mono font-bold text-purple-700 dark:text-purple-400 text-[11px] block">ROLE 04</span>
+            <h4 className="font-bold text-slate-900 dark:text-slate-100 font-heading text-sm">Super Admin</h4>
+            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+              Governs operator registration approvals, role assignments, and platform audit logs. Strictly isolated with zero access to private operational alerts.
             </p>
           </div>
         </div>

@@ -36,9 +36,9 @@ export const CopilotTriggerButton: React.FC<CopilotTriggerButtonProps> = ({
       <button
         onClick={onClick}
         type="button"
-        aria-label={isOpen ? 'Close AI Security Copilot' : 'Open AI Security Copilot'}
+        aria-label={isOpen ? 'Close KRYPTRION AI Copilot' : 'Open KRYPTRION AI Copilot'}
         aria-expanded={isOpen}
-        title={isOpen ? 'Close AI Copilot' : 'Open AI Security Copilot (Gemini Advisory)'}
+        title={isOpen ? 'Close KRYPTRION Copilot' : 'Open KRYPTRION AI Copilot (Gemini Advisory)'}
         className={`group relative flex items-center justify-center p-3.5 sm:px-4 sm:py-3 rounded-full shadow-xl transition-all duration-200 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-cyan-400 focus:ring-offset-2 dark:focus:ring-offset-slate-900 border ${
           isOpen
             ? 'bg-slate-800 text-white border-slate-700 hover:bg-slate-700'

@@ -7,11 +7,13 @@ import { checkDatabaseConnectivity, DatabaseConnectivityStatus } from '../../ser
 export interface StorageNoticeBannerProps {
   isLive?: boolean;
   probeOverride?: () => Promise<{ success: boolean; error?: string }>;
+  showErrorOnly?: boolean;
 }
 
 export const StorageNoticeBanner: React.FC<StorageNoticeBannerProps> = ({
   isLive: propIsLive,
   probeOverride,
+  showErrorOnly = false,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [isProbing, setIsProbing] = useState(false);
@@ -79,6 +81,11 @@ export const StorageNoticeBanner: React.FC<StorageNoticeBannerProps> = ({
   const isConnected = dbStatus.isConnected;
   const isUnreachable = isConfigured && !isConnected && dbStatus.statusBadge === 'Unreachable';
   const isUnverified = isConfigured && !isConnected && !isUnreachable;
+
+  // In normal workspace UI, suppress redundant banners unless there is an actual connection error
+  if (showErrorOnly && !isUnreachable) {
+    return null;
+  }
 
   if (isConnected) {
     return (

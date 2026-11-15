@@ -130,8 +130,31 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
     }
   };
 
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!isCreateTaskModalOpen && !selectedTaskForRework && !selectedTaskForApproval) {
+          onClose();
+        }
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose, isCreateTaskModalOpen, selectedTaskForRework, selectedTaskForApproval]);
+
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-3xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-700/80 shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-3xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-700/80 shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
       {/* Drawer Top Header */}
       <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
@@ -491,7 +514,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
                 type="authentic_mitre"
                 label={
                   socKnowledgeDetails
-                    ? 'MITRE ATT&CK v14.1 ENTERPRISE (public.soc_analyst_knowledge)'
+                    ? 'MITRE ATT&CK v14.1 ENTERPRISE (Detection Strategy Catalog)'
                     : 'MITRE ATT&CK v14.1 ENTERPRISE'
                 }
               />
@@ -1059,6 +1082,7 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
           }}
         />
       )}
+      </div>
     </div>
   );
 };

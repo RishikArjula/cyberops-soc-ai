@@ -15,7 +15,12 @@
  */
 
 import { UserProfile, UserRole, AccountStatus, ROLE_METADATA } from '../types/auth';
-import { isSupabaseConfigured, getSupabaseConfigurationStatus, SupabaseRuntimeMode } from '../lib/supabaseClient';
+import {
+  isSupabaseConfigured,
+  getSupabaseConfigurationStatus,
+  SupabaseRuntimeMode,
+  SupabaseEnvOverrides,
+} from '../lib/supabaseClient';
 import { getRepositories } from '../repositories';
 import { MITRE_PROVENANCE_INFO, AUTHENTIC_MITRE_TACTICS, AUTHENTIC_MITRE_TECHNIQUES, AUTHENTIC_MITRE_MITIGATIONS } from '../data/mitreData';
 import { fetchCopilotStatus } from './copilotClientService';
@@ -110,14 +115,24 @@ export function calculateAdminOverviewMetrics(profiles: UserProfile[]): AdminOve
   };
 }
 
+export interface ConnectivityRpcClient {
+  rpc: (
+    fnName: string,
+    args?: Record<string, unknown>
+  ) => PromiseLike<{ data: unknown; error: { message?: string } | null }> | Promise<{ data: unknown; error: { message?: string } | null }>;
+}
+
 /**
- * Verifies Supabase database connectivity safely without querying operational incident data.
- * Can accept a probe function or client for testing.
+ * Verifies Supabase database connectivity safely without querying operational incident data
+ * or requiring broad table-level SELECT access on public.platform_bootstrap_state.
+ * Can accept a probe function, env overrides, or RPC client override for testing.
  */
 export async function checkDatabaseConnectivity(
-  probeOverride?: () => Promise<{ success: boolean; error?: string }>
+  probeOverride?: () => Promise<{ success: boolean; error?: string }>,
+  envOverrides?: SupabaseEnvOverrides,
+  rpcClientOverride?: ConnectivityRpcClient
 ): Promise<DatabaseConnectivityStatus> {
-  const configStatus = getSupabaseConfigurationStatus();
+  const configStatus = getSupabaseConfigurationStatus(envOverrides);
   const checkedAt = new Date().toISOString();
 
   if (!configStatus.configured) {
@@ -178,10 +193,15 @@ export async function checkDatabaseConnectivity(
     }
   }
 
-  // Default browser execution path using lazy supabase client import
+  // Default browser execution path using lazy supabase client import or test RPC override
   try {
-    const { supabase } = await import('../lib/supabaseClient');
-    if (!supabase) {
+    let client: ConnectivityRpcClient | null = rpcClientOverride ?? null;
+    if (!client) {
+      const { supabase } = await import('../lib/supabaseClient');
+      client = supabase as ConnectivityRpcClient | null;
+    }
+
+    if (!client) {
       return {
         isConfigured: true,
         isConnected: false,
@@ -192,12 +212,8 @@ export async function checkDatabaseConnectivity(
       };
     }
 
-    // Perform lightweight read-only probe against singleton platform_bootstrap_state
-    const { data: _data, error } = await supabase
-      .from('platform_bootstrap_state')
-      .select('id')
-      .eq('id', 1)
-      .maybeSingle();
+    // Perform lightweight read-only connectivity probe via minimal SECURITY DEFINER RPC
+    const { data, error } = await client.rpc('get_platform_bootstrap_status');
 
     if (error) {
       return {
@@ -206,7 +222,20 @@ export async function checkDatabaseConnectivity(
         mode: 'live_supabase',
         statusBadge: 'Unreachable',
         detail: 'Database is configured, but query probe returned an error.',
-        errorMessage: error.message,
+        errorMessage: error.message || 'Database RPC probe failed.',
+        checkedAt,
+      };
+    }
+
+    const payload = data as { is_bootstrapped?: unknown } | null;
+    if (!payload || typeof payload !== 'object' || typeof payload.is_bootstrapped !== 'boolean') {
+      return {
+        isConfigured: true,
+        isConnected: false,
+        mode: 'live_supabase',
+        statusBadge: 'Unreachable',
+        detail: 'Database is configured, but bootstrap status probe returned an unexpected payload.',
+        errorMessage: 'Invalid response from get_platform_bootstrap_status RPC.',
         checkedAt,
       };
     }
@@ -216,7 +245,7 @@ export async function checkDatabaseConnectivity(
       isConnected: true,
       mode: 'live_supabase',
       statusBadge: 'Connected',
-      detail: 'PostgreSQL connection verified via public.platform_bootstrap_state probe.',
+      detail: 'PostgreSQL connection verified via platform bootstrap status RPC.',
       checkedAt,
     };
   } catch (probeErr: any) {

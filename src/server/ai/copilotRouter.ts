@@ -1,8 +1,9 @@
 /**
  * CyberOps SOC — Server-Side Copilot API Router
  *
- * Exposes POST /api/copilot/chat with strict authentication, rate-limiting,
- * input validation, role isolation, and safe error handling.
+ * Exposes POST /api/copilot/chat and GET /api/copilot/status with strict authentication,
+ * rate-limiting, input validation, role isolation, automatic intent detection, RAG retrieval,
+ * and safe error handling.
  */
 
 import { Router, Response } from 'express';
@@ -30,6 +31,7 @@ import {
   CopilotBaseStatusResponse,
   CopilotAdminStatusResponse,
 } from './types';
+import { CopilotIntentDetector, DetectedIntentResult } from './copilotIntentDetector';
 import { AccessDeniedError } from '../../types/auth';
 import { RepositoryBundle } from '../../repositories';
 
@@ -66,6 +68,11 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
         res.status(401).json({ error: 'Unauthenticated caller.', code: 'UNAUTHENTICATED' });
         return;
       }
+
+      const activeModel =
+        typeof gemini.getModelName === 'function'
+          ? gemini.getModelName()
+          : process.env.COPILOT_MODEL || 'gemini-3.1-flash-lite';
 
       const baseStatus: CopilotBaseStatusResponse = {
         status: 'online',
@@ -132,18 +139,36 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
       return;
     }
 
-    // Validate contextType
-    if (!contextType || !ALLOWED_CONTEXT_TYPES.includes(contextType)) {
-      res.status(400).json({
-        error: `Validation error: "contextType" must be one of: ${ALLOWED_CONTEXT_TYPES.join(', ')}.`,
-        code: 'INVALID_CONTEXT_TYPE',
+    // Resolve contextType (explicit valid type OR automatic intent detection)
+    let resolvedContextType: CopilotContextType;
+    let resolvedEntityId = entityId;
+    let detectedIntent: DetectedIntentResult | undefined;
+
+    if (contextType !== undefined && contextType !== null && (contextType as any) !== 'auto') {
+      if (!ALLOWED_CONTEXT_TYPES.includes(contextType as CopilotContextType)) {
+        res.status(400).json({
+          error: `Validation error: "contextType" must be one of: ${ALLOWED_CONTEXT_TYPES.join(', ')}.`,
+          code: 'INVALID_CONTEXT_TYPE',
+        });
+        return;
+      }
+      resolvedContextType = contextType as CopilotContextType;
+    } else {
+      // Automatic intent and context detection from prompt & active context
+      detectedIntent = CopilotIntentDetector.detectIntent({
+        prompt,
+        userRole: user.role,
+        activeEntityId: entityId,
       });
-      return;
+      resolvedContextType = detectedIntent.category;
+      if (!resolvedEntityId && detectedIntent.extractedEntityId) {
+        resolvedEntityId = detectedIntent.extractedEntityId;
+      }
     }
 
-    // Validate entityId format if provided
-    if (entityId !== undefined) {
-      if (typeof entityId !== 'string' || !ENTITY_ID_REGEX.test(entityId)) {
+    // Validate entityId format if provided or extracted
+    if (resolvedEntityId !== undefined) {
+      if (typeof resolvedEntityId !== 'string' || !ENTITY_ID_REGEX.test(resolvedEntityId)) {
         res.status(400).json({
           error: 'Validation error: "entityId" must be an alphanumeric identifier of 1-64 characters.',
           code: 'INVALID_ENTITY_ID',
@@ -176,10 +201,10 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
     }
 
     try {
-      // 4. Assemble Role-Scoped Context with strict isolation & injection boundaries
+      // 4. Assemble Role-Scoped Context with RAG retrieval & injection boundaries
       const assembled = await CopilotContextAssembler.assembleContext(
         user,
-        { prompt, contextType, entityId },
+        { prompt, contextType: resolvedContextType, entityId: resolvedEntityId },
         options.repositoryBundle
       );
 
@@ -205,16 +230,29 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
       const responseTokens = InMemoryUsageController.estimateTokens(generationResult.text);
       usage.recordTokens(user.id, promptTokens, responseTokens);
 
+      const retrievedCitations = assembled.retrievedRecords?.map((r) => r.citationId) || [];
+
       // 7. Return structured safe response envelope
       const responsePayload: CopilotChatResponse = {
         response: generationResult.text,
         text: generationResult.text,
         role: user.role,
-        contextType,
-        entityId,
+        contextType: resolvedContextType,
+        entityId: resolvedEntityId,
         isAdvisory: true,
         disclaimer: generationResult.disclaimer,
         timestamp: new Date().toISOString(),
+        model: generationResult.model,
+        detectedIntent: detectedIntent
+          ? {
+              category: detectedIntent.category,
+              confidence: detectedIntent.confidence,
+              extractedEntityId: detectedIntent.extractedEntityId,
+              reason: detectedIntent.reason,
+            }
+          : undefined,
+        retrievedKnowledgeCount: assembled.retrievedRecords?.length || 0,
+        retrievedCitations,
       };
 
       res.status(200).json(responsePayload);
@@ -240,9 +278,13 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
       }
 
       if (err instanceof GeminiUnavailableError) {
-        res.status(503).json({
+        const statusCode =
+          typeof err.status === 'number' && err.status >= 400 && err.status < 600
+            ? err.status
+            : 503;
+        res.status(statusCode).json({
           error: err.message,
-          code: err.code || 'COPILOT_UNAVAILABLE',
+          code: err.code || (statusCode === 502 ? 'EMPTY_MODEL_RESPONSE' : 'COPILOT_UNAVAILABLE'),
         });
         return;
       }

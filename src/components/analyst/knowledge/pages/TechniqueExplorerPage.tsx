@@ -73,21 +73,21 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
   return (
     <div className="space-y-6">
       {/* 1. Page Heading */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-blue-950/80 border border-blue-800 rounded-xl text-blue-400">
+          <div className="p-2.5 bg-blue-50 dark:bg-blue-950/80 border border-blue-200 dark:border-blue-800 rounded-xl text-blue-600 dark:text-blue-400">
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-slate-100 font-heading">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 font-heading">
                 MITRE ATT&CK Explorer
               </h2>
-              <span className="text-xs font-mono text-cyan-300 bg-cyan-950 px-2 py-0.5 rounded border border-cyan-800">
+              <span className="text-xs font-mono font-semibold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950 px-2 py-0.5 rounded border border-cyan-200 dark:border-cyan-800">
                 {totalTechniques} Techniques Cataloged
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
               Verified ATT&CK techniques, tactics, platforms, and detection mappings.
             </p>
           </div>
@@ -95,36 +95,36 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
       </div>
 
       {/* 2. Searchable Data Table with Detail Inspection Trigger & Pagination */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xs flex flex-col">
-        <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 flex-wrap">
               ATT&CK Technique Matrix Catalog
-              <span className="text-xs font-mono font-normal text-indigo-300 bg-indigo-950 px-2 py-0.5 rounded border border-indigo-800">
+              <span className="text-xs font-mono font-normal text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800">
                 {filteredTechniques.length}
               </span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Click any technique row to inspect complete description, platforms, and detection rules.
             </p>
           </div>
 
-          <div className="relative min-w-[240px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative w-full sm:w-auto sm:min-w-[240px] min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
               placeholder="Search ID, name, tactic, or platform..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
         </div>
 
-        <div className="overflow-x-auto flex-1">
+        <div className="max-h-[540px] overflow-y-auto overflow-x-auto flex-1">
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="bg-slate-950/60 border-b border-slate-800 text-[11px] font-mono text-slate-400 uppercase tracking-wider">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase tracking-wider">
                 <th scope="col" className="p-3 font-semibold">ATT&CK ID</th>
                 <th scope="col" className="p-3 font-semibold">Name</th>
                 <th scope="col" className="p-3 font-semibold">Tactics</th>
@@ -134,7 +134,7 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
                 <th scope="col" className="p-3 font-semibold text-right">Inspect</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
               {filteredTechniques.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-slate-500">
@@ -146,12 +146,12 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
                   <tr
                     key={tech.id}
                     onClick={() => onSelectTechniqueId(tech.id)}
-                    className="hover:bg-slate-800/40 transition-colors cursor-pointer group"
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer group"
                   >
-                    <td className="p-3 font-mono font-bold text-indigo-400 group-hover:text-indigo-300">
+                    <td className="p-3 font-mono font-bold text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-500 dark:group-hover:text-indigo-300">
                       {tech.id}
                     </td>
-                    <td className="p-3 font-medium text-slate-200 max-w-[200px] truncate">
+                    <td className="p-3 font-medium text-slate-900 dark:text-slate-200 max-w-[200px] truncate">
                       {tech.name}
                     </td>
                     <td className="p-3">
@@ -163,23 +163,23 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
                               e.stopPropagation();
                               toggleTacticFilter(tactic);
                             }}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-slate-300 hover:text-indigo-300 border border-slate-800"
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 hover:text-indigo-600 dark:bg-slate-950 dark:text-slate-300 dark:hover:text-indigo-300 border border-slate-200 dark:border-slate-800 transition-colors"
                           >
                             {tactic}
                           </span>
                         ))}
                       </div>
                     </td>
-                    <td className="p-3 text-slate-400 max-w-[140px] truncate">
+                    <td className="p-3 text-slate-600 dark:text-slate-400 max-w-[140px] truncate">
                       {tech.platforms.join(', ') || 'Enterprise'}
                     </td>
                     <td className="p-3">
-                      <span className="font-mono text-cyan-400 font-semibold">
+                      <span className="font-mono text-cyan-600 dark:text-cyan-400 font-semibold">
                         {tech.detectionStrategyIds.length}
                       </span>
                     </td>
                     <td className="p-3">
-                      <span className="font-mono text-amber-400 font-semibold">
+                      <span className="font-mono text-amber-600 dark:text-amber-400 font-semibold">
                         {tech.logSources.length}
                       </span>
                     </td>
@@ -190,7 +190,7 @@ export const TechniqueExplorerPage: React.FC<TechniqueExplorerPageProps> = ({
                           e.stopPropagation();
                           onSelectTechniqueId(tech.id);
                         }}
-                        className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-indigo-300 transition-colors"
+                        className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
                         aria-label={`Inspect ${tech.id}`}
                       >
                         <Eye className="w-3.5 h-3.5" />

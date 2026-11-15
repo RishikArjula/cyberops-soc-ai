@@ -276,18 +276,18 @@ export const DetectionWorkbenchView: React.FC<DetectionWorkbenchViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Workbench Header & Security Policy Notice */}
-      <div className="p-4 bg-slate-900 border border-slate-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+      <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
         <div>
           <div className="flex items-center gap-2">
-            <FileCode2 className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-base font-bold text-slate-100">
+            <FileCode2 className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Detection Engineering Workbench (Sigma Rules)
             </h2>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950 text-amber-300 border border-amber-800">
+            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
               NON-DEPLOYED DRAFT
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
             Author and inspect standardized detection rule templates mapped to MITRE ATT&CK enterprise techniques.
           </p>
         </div>
@@ -302,7 +302,7 @@ export const DetectionWorkbenchView: React.FC<DetectionWorkbenchViewProps> = ({
               }
             }}
             defaultValue=""
-            className="bg-slate-950 text-slate-200 border border-slate-700 rounded px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-cyan-400 focus:outline-none"
+            className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-cyan-500 focus:outline-none"
             aria-label="Generate Sigma rule from technique"
           >
             <option value="" disabled>
@@ -323,16 +323,16 @@ export const DetectionWorkbenchView: React.FC<DetectionWorkbenchViewProps> = ({
       </div>
 
       {/* Persistence & Telemetry Disclosure Banner */}
-      <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-lg text-xs space-y-1.5">
-        <div className="flex items-start gap-2 text-slate-300">
-          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+      <div className="p-3 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg text-xs space-y-1.5">
+        <div className="flex items-start gap-2 text-slate-700 dark:text-slate-300">
+          <Info className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-semibold text-slate-200 text-[11px]">
+            <p className="font-semibold text-slate-900 dark:text-slate-200 text-[11px]">
               Session-Local Workspace & Validation Disclosure:
             </p>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
               Detection rule drafts are stored strictly in <strong>browser session memory</strong> (
-              <code className="text-cyan-400 font-mono">sessionStorage</code>). They are <strong>never deployed</strong> to active SIEM or EDR agents in this prototype environment. Structural validation inspects Sigma YAML schema compliance and does not execute queries against live sensors.
+              <code className="text-cyan-600 dark:text-cyan-400 font-mono">sessionStorage</code>). They are <strong>never deployed</strong> to active SIEM or EDR agents in this prototype environment. Structural validation inspects Sigma YAML schema compliance and does not execute queries against live sensors.
             </p>
           </div>
         </div>

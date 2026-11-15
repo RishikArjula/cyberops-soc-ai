@@ -24,11 +24,11 @@ export const DevRoleSimulator: React.FC = () => {
 
   return (
     <div className="fixed bottom-3 left-3 z-50 font-mono text-xs select-none">
-      <div className="bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-800/80 rounded-lg shadow-2xl overflow-hidden max-w-xs">
+      <div className="bg-white/95 dark:bg-[#070914]/95 backdrop-blur-xl border border-purple-200 dark:border-purple-800/80 rounded-xl shadow-2xl overflow-hidden max-w-[calc(100vw-24px)] sm:max-w-xs">
         {/* Header Toggle */}
         <button
           onClick={() => setExpanded(!expanded)}
-          className="w-full px-3 py-2 bg-purple-100 hover:bg-purple-200 text-purple-900 dark:bg-purple-950/70 dark:hover:bg-purple-950 dark:text-purple-300 flex items-center justify-between gap-2 cursor-pointer transition"
+          className="w-full px-3 py-2 bg-purple-50 hover:bg-purple-100 text-purple-900 dark:bg-purple-950/70 dark:hover:bg-purple-900/80 dark:text-purple-300 flex items-center justify-between gap-2 cursor-pointer transition font-medium"
         >
           <div className="flex items-center gap-1.5 text-[11px] font-bold">
             <ShieldAlert className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />

@@ -315,10 +315,10 @@ export const AccessControlMatrix: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[560px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left border-collapse" role="table" aria-label="Workspace View Access Matrix">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 shadow-[inset_0_-1px_0_0_#e2e8f0] dark:shadow-[inset_0_-1px_0_0_#1e293b]">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase">
                 <th scope="col" className="py-3 px-4 font-semibold min-w-[220px]">
                   Workspace View
                 </th>
@@ -450,10 +450,10 @@ export const AccessControlMatrix: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[560px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left border-collapse" role="table" aria-label="Granular Permissions Matrix">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase">
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 shadow-[inset_0_-1px_0_0_#e2e8f0] dark:shadow-[inset_0_-1px_0_0_#1e293b]">
+              <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase">
                 <th scope="col" className="py-3 px-4 font-semibold min-w-[240px]">
                   Permission & Scope
                 </th>

@@ -5,6 +5,7 @@ import { UserProfile } from '../../types/auth';
 import {
   fetchSecurityEngineerKnowledge,
   SecurityEngineerKnowledgeRecord,
+  calculateSecurityEngineerKpis,
 } from '../../services/knowledgeService';
 import { lookupSecurityEngineerKnowledgeForTechnique } from '../../services/relationshipService';
 import { formatAttackIdDisplay } from '../../utils/mitreUtils';
@@ -154,6 +155,14 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
     if (!selectedTechnique?.id || knowledgeRecords.length === 0) return null;
     return lookupSecurityEngineerKnowledgeForTechnique(selectedTechnique.id, knowledgeRecords);
   }, [selectedTechnique, knowledgeRecords]);
+
+  // Compute dynamic unmitigated coverage gap count from catalog
+  const unmitigatedGapsCount = useMemo(() => {
+    if (knowledgeRecords.length > 0) {
+      return calculateSecurityEngineerKpis(knowledgeRecords).unmitigatedTechniques;
+    }
+    return techniques.filter((t) => !t.mitigationIds || t.mitigationIds.length === 0).length;
+  }, [knowledgeRecords, techniques]);
 
   // Load session drafts to derive analytics and rule inventory
   const [drafts, setDrafts] = useState<DetectionRuleDraft[]>(() => {
@@ -373,13 +382,13 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <Layers className="w-5 h-5 text-cyan-400" />
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Layers className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
               Security Engineering: MITRE ATT&CK Defense Coverage
             </h1>
             <ProvenanceBadge type="authentic_mitre" label="MITRE v14.1 ENTERPRISE" />
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Audit attack techniques, evaluate verified detection coverage, and analyze defensive mitigations across the 2D Enterprise matrix.
           </p>
         </div>
@@ -688,19 +697,24 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
                     <Grid3X3 className="w-4 h-4 text-cyan-400" />
                     2D ATT&CK Matrix Heatmap ({displayedTactics.length} Tactics • {filteredTechniques.length} Matching Techniques)
                   </span>
-                  <span className="text-[11px] text-slate-500 hidden sm:inline">
-                    Click any technique cell to inspect defense coverage
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-cyan-400 border border-slate-300 dark:border-slate-700 flex items-center gap-1">
+                      <span>Scroll &harr;</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500 hidden sm:inline">
+                      Click any cell to inspect defense coverage
+                    </span>
+                  </div>
                 </div>
 
-                {/* Horizontal Scrollable Multi-Column 2D Matrix Container */}
+                {/* Bounded 2D Scrollable Multi-Column Matrix Container */}
                 <div
-                  className="overflow-x-auto p-4 focus:outline-none"
+                  className="max-h-[560px] overflow-y-auto overflow-x-auto px-4 pb-4 focus:outline-none"
                   tabIndex={0}
                   role="region"
                   aria-label="Interactive 2D MITRE ATT&CK Matrix"
                 >
-                  <div className="flex gap-3 min-w-[760px] pb-2">
+                  <div className="flex gap-3 min-w-[760px] pt-4 pb-2">
                     {displayedTactics.map((tactic) => {
                       const colTechniques = matrixColumns.get(tactic.id) || [];
 
@@ -710,7 +724,7 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
                           className="flex-1 min-w-[155px] max-w-[210px] bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 rounded-lg flex flex-col shrink-0"
                         >
                           {/* Tactic Column Header */}
-                          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/90 rounded-t-lg">
+                          <div className="sticky top-0 z-10 p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 rounded-t-lg">
                             <div className="flex items-center justify-between">
                               <span className="text-[10px] font-mono font-bold text-blue-700 dark:text-cyan-400">
                                 {tactic.id}
@@ -970,8 +984,8 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
                         : `Mapped Defensive Mitigations (${selectedTechnique.mitigationIds.length})`}
                     </span>
                     {secEngKnowledgeLookup && (
-                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
-                        public.security_engineer_knowledge
+                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-700 border border-cyan-200 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-800">
+                        Threat Mitigation Catalog
                       </span>
                     )}
                   </div>
@@ -1010,7 +1024,7 @@ export const SecurityEngineerDashboard: React.FC<SecurityEngineerDashboardProps>
                           Unmitigated Coverage Gap
                         </div>
                         <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-normal">
-                          This ATT&CK technique has no documented mitigations mapped in public.security_engineer_knowledge (part of the 111 verified unmitigated gaps).
+                          This ATT&CK technique has no documented mitigations mapped in the Threat Mitigation Catalog ({unmitigatedGapsCount > 0 ? `one of ${unmitigatedGapsCount} catalog gaps` : 'catalog unmitigated gap'}).
                         </p>
                       </div>
                     )
