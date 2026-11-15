@@ -1,6 +1,6 @@
-# CyberOps SOC — Initial Super Admin Bootstrap Guide
+# KRYPTRION (CyberOps SOC) — Initial Super Admin Bootstrap Guide
 
-This guide documents the secure, one-time initialization procedure for designating the primary Platform Administrator (`super_admin`).
+This guide documents the secure, one-time, **manual-only** initialization procedure for designating the primary Platform Administrator (`super_admin`) in both default/production and isolated staging (`KRYPTRION_ENV=staging`) environments.
 
 ---
 
@@ -38,17 +38,27 @@ Before executing the bootstrap command, complete these prerequisites in order:
 > Never supply `SUPABASE_SERVICE_ROLE_KEY` directly inline on the command line (e.g., `SUPABASE_SERVICE_ROLE_KEY=... npm run ...`). Doing so exposes confidential administrative secrets in unencrypted shell history (`~/.bash_history`, `~/.zsh_history`) and renders them visible to other local processes via `/proc/<PID>/environ` or `ps`. Never commit service-role keys to source control or public files.
 
 ### Configuration Precedence & Conflict Prevention
-The CLI evaluates configuration in the following strict, predictable precedence order:
-1. **Mandatory CLI Argument:** `--confirm-project=<project-host-or-ref>` (evaluated before any network socket is opened).
-2. **Current Process Environment:** Explicitly exported shell variables (`process.env`) take highest priority and are never overwritten by files on disk.
-3. **Dedicated Ephemeral Bootstrap File:** `.env.bootstrap` (loaded first into unset variables, overriding baseline `.env` settings).
-4. **Baseline File:** `.env` (loaded second into any remaining unset variables as baseline fallback defaults).
+
+The CLI resolves configuration via `src/server/env/environmentLoader.ts` (`loadKryprionEnvironmentFiles` with `context: 'bootstrap'`) and `resolveBootstrapConfig()`:
+
+- **Default Mode (`KRYPTRION_ENV` unset):**
+  1. **Mandatory CLI Argument:** `--confirm-project=<project-host-or-ref>` (evaluated before any network socket is opened).
+  2. **Current Process Environment:** Explicitly exported shell variables (`process.env`) take highest priority and are never overwritten by files on disk.
+  3. **Dedicated Ephemeral Bootstrap File:** `.env.bootstrap` (loaded first into unset variables, overriding baseline `.env` settings).
+  4. **Baseline File:** `.env` (loaded second into any remaining unset variables as baseline fallback defaults).
+- **Staging Mode (`KRYPTRION_ENV=staging`):**
+  1. **Mandatory CLI Argument:** `--confirm-project=jeotpwugwxrpgnpnnlqj` (must match exact staging project reference `jeotpwugwxrpgnpnnlqj`).
+  2. **Current Process Environment:** Externally injected `process.env` variables take highest priority.
+  3. **`.env.staging.local`:** Optional local staging overrides.
+  4. **`.env.staging.server`:** Confidential server-only staging secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `INITIAL_SUPER_ADMIN_EMAIL`).
+  5. **`.env.staging`:** Public `VITE_*` variables only (server-only secrets forbidden).
+  - Staging mode **never** loads or falls back to `.env` or `.env.bootstrap`.
 
 *Safety Conflict Invariant:*
 - If `--confirm-project` (CLI) and `CONFIRM_SUPABASE_PROJECT` (environment/file) both exist but specify different targets, the CLI aborts immediately with a conflicting configuration error before initiating any network connections.
-- The resolved `SUPABASE_URL` is parsed and its hostname is strictly validated against the project confirmation. If there is any mismatch, the CLI aborts without sending any requests.
+- The resolved `SUPABASE_URL` (with `VITE_SUPABASE_URL` fallback) is normalized and validated via `normalizeAndValidateSupabaseUrl()`, and if both `SUPABASE_URL` and `VITE_SUPABASE_URL` are present, they must match exactly. In staging mode, `validateStagingUrlParity()` enforces the exact normalized origin `https://jeotpwugwxrpgnpnnlqj.supabase.co` even when `VITE_SUPABASE_URL` is absent. All validation completes **before** `createClient()` is called.
 
-> **Backend Precedence & Staging Note:** Runtime backend services (`src/server/ai/copilotAuth.ts` and `src/server/activity/accountActivityService.ts`) now follow the same `SUPABASE_URL` -> `VITE_SUPABASE_URL` fallback precedence as this CLI, with strict URL normalization and fail-closed conflict rejection. Staging-aware `.env` loading (`Stage 1I-B`) remains future work and is not yet supported by `bootstrap:admin`. See [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md) for the full backend/frontend environment specification.
+> **Environment Specification:** Runtime backend services (`src/server/ai/copilotAuth.ts` and `src/server/activity/accountActivityService.ts`) follow the same `SUPABASE_URL` -> `VITE_SUPABASE_URL` precedence and fail-closed validation. See [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md) for the complete specification.
 
 Choose one of the two hardened methods below:
 
@@ -120,6 +130,24 @@ npm run bootstrap:admin -- --confirm-project=your-project-id.supabase.co
 
 The designated administrator may now sign in to the application and access /admin.
 ```
+
+### 4.1 Staging Super Admin Bootstrap (`KRYPTRION_ENV=staging`)
+
+> **Staging Status Notice:** The staging bootstrap command has been implemented and verified by offline validation tests, **but live bootstrap execution against `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) has not yet been run.** Complete staging database migrations and register the intended administrator account on staging first.
+
+To bootstrap the dedicated staging project (`KRYPTRION-STAGING`, ref `jeotpwugwxrpgnpnnlqj`, region `ap-south-1`), use the explicit staging script on a POSIX shell (Linux, macOS, bash/WSL2; Windows CMD and PowerShell are not supported):
+
+```bash
+npm run bootstrap:admin:staging -- --confirm-project=jeotpwugwxrpgnpnnlqj
+```
+
+**Staging Security Guardrails:**
+1. **Exact Project-Reference Confirmation:** Staging mode requires the exact project reference `jeotpwugwxrpgnpnnlqj` via `--confirm-project=jeotpwugwxrpgnpnnlqj` (or `CONFIRM_SUPABASE_PROJECT=jeotpwugwxrpgnpnnlqj`). Full hostnames (such as `jeotpwugwxrpgnpnnlqj.supabase.co`) and any other project references are rejected.
+2. **Exact Normalized Staging URL Validation:** Even when `VITE_SUPABASE_URL` is absent, `SUPABASE_URL` is validated through `normalizeAndValidateSupabaseUrl()` and `validateStagingUrlParity()` and must resolve to exact origin `https://jeotpwugwxrpgnpnnlqj.supabase.co`. HTTP downgrades, non-default ports, unexpected paths, embedded credentials, query strings, hash fragments, and production URLs are rejected before `createClient()` is instantiated.
+3. **Frontend/Backend Project Mismatch Rejection:** If both `SUPABASE_URL` and `VITE_SUPABASE_URL` are present across `.env.staging.server`, `.env.staging`, or `process.env` and differ after normalization (or target production), the CLI aborts immediately without opening a connection.
+4. **Server-Only Secret Placement:** `SUPABASE_SERVICE_ROLE_KEY`, `INITIAL_SUPER_ADMIN_EMAIL`, and `SUPABASE_URL` must be provided via `.env.staging.server`, `.env.staging.local`, or exported shell variables—**never** placed in `.env.staging`. Placing server secrets or forbidden patterns in `.env.staging` causes immediate fail-closed termination.
+5. **No Automatic Bootstrap:** Neither `server.ts` nor `dev:staging` / `start:staging` executes bootstrap automatically. Bootstrap remains strictly manual.
+6. **Strict Production Isolation:** **Never** run `bootstrap:admin:staging` against production credentials or override staging config with production URLs—and never run default `bootstrap:admin` using `.env.staging*` files (default mode ignores staging files and staging mode ignores `.env` / `.env.bootstrap`).
 
 ---
 

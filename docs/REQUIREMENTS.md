@@ -1,8 +1,8 @@
-# KRYPTION — Requirements Specification & Implementation Status
+# KRYPTRION — Requirements Specification & Implementation Status
 
-**Document Version:** 1.4.5  
-**Last Updated:** 2026-11-09  
-**Platform:** KRYPTION AI SOC Alert Triage and Incident Response Platform  
+**Document Version:** 1.4.6  
+**Last Updated:** 2026-11-15  
+**Platform:** KRYPTRION AI SOC Alert Triage and Incident Response Platform  
 **Author / Lead:** AI Data Engineer — Rishik Arjula  
 **Repository:** [https://github.com/RishikArjula/cyberops-soc-ai](https://github.com/RishikArjula/cyberops-soc-ai)
 
@@ -44,6 +44,7 @@ This document provides a comprehensive, verified specification of functional and
 | **Controlled Synthetic Simulation** | Implemented | `src/services/simulatedDetectionEngine.ts` | Verified (T1047, T1053.005, T1486) |
 | **Sigma Rule Engine** | Partially Implemented | `src/services/detectionRuleService.ts` | Scoped (Event ID, Image, CommandLine) |
 | **Dual Storage (Live vs Local)** | Partially Implemented | `src/repositories/index.ts` | Dual-mode (Supabase live / Local fallback) |
+| **Isolated Staging Environment (`KRYPTRION_ENV=staging`)** | Implemented | `src/server/env/environmentLoader.ts`, `vite.config.ts`, `server.ts`, `scripts/bootstrapAdmin.ts` | Verified (Local Isolation Tests & Build; Live Staging Pending) |
 | **Live SIEM Agent / WEF Ingestion**| Planned (v2.0) | N/A | Roadmap |
 | **Multi-Tenant DB Partitioning** | Planned (v2.0) | N/A | Roadmap |
 | **pgvector Embeddings Indexing** | Planned (v2.0) | N/A | Roadmap (Vector search over historical incidents) |
@@ -198,9 +199,9 @@ This document provides a comprehensive, verified specification of functional and
   - `detection.selection.CommandLine` (case-insensitive substring match)
 - **Scoping Invariant:** The platform does **not** claim full Sigma standard compatibility. Complex conditions (`1 of selection_*`, regex patterns, modifier expansions like `|endswith` or `|base64offset`) are not yet implemented and are deferred to v2.0.
 
-### 5.2 Repository Architecture (Dual Persistence Mode)
+### 5.2 Repository Architecture (Dual Persistence Mode & Environment Isolation)
 - **Live Supabase Repositories:** Active when `VITE_SUPABASE_URL` and valid public keys (`VITE_SUPABASE_ANON_KEY` or `VITE_SUPABASE_PUBLISHABLE_KEY`) are present, executing real PostgreSQL queries with RLS. Backend services (`copilotAuth.ts`, `accountActivityService.ts`) additionally support `SUPABASE_URL` as primary URL with `VITE_SUPABASE_URL` fallback (see [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md)).
-- **Local In-Memory Repositories:** Active in development builds when unconfigured, enabling local evaluation without cloud dependencies; production builds (`import.meta.env.PROD`) fail closed when unconfigured.
+- **Local In-Memory Repositories:** Active in default development builds (`KRYPTRION_ENV` unset) when unconfigured, enabling local evaluation without cloud dependencies; production builds (`import.meta.env.PROD`) and explicit staging startups (`KRYPTRION_ENV=staging`) fail closed when unconfigured.
 - **Scoping Invariant:** Security Engineer simulations are strictly local in both modes; only SOC Analysts can persist synthetic events.
 
 ---
@@ -241,12 +242,13 @@ This document provides a comprehensive, verified specification of functional and
 - HTTPS / TLS 1.3 encryption in transit for all client-to-server and server-to-upstream communication.
 - Cryptographic JWT verification with role validation on every protected API endpoint.
 - Automated secret scrubbing before AI advisory text is delivered to the client.
-- **Backend Supabase URL Precedence & Fail-Closed Validation:** All backend Supabase services (`src/server/ai/copilotAuth.ts`, `src/server/activity/accountActivityService.ts`) resolve `SUPABASE_URL` first and `VITE_SUPABASE_URL` only as fallback, normalize/validate URLs (rejecting placeholders, non-HTTP(S) schemes, embedded credentials, query strings, and hash fragments), and fail closed without exposing secrets when configuration is invalid or when `SUPABASE_URL` and `VITE_SUPABASE_URL` conflict across project hosts (HTTP `401` on `/api/copilot/*`; HTTP `503` on `/api/account-activity/*`). Full rules are specified in [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md).
+- **Backend Supabase URL Precedence & Fail-Closed Validation:** All backend Supabase services (`src/server/ai/copilotAuth.ts`, `src/server/activity/accountActivityService.ts`) resolve `SUPABASE_URL` first and `VITE_SUPABASE_URL` only as fallback, normalize/validate URLs (rejecting placeholders, non-HTTP(S) schemes, embedded credentials, query strings, and hash fragments), and fail closed without exposing secrets when configuration is invalid or when `SUPABASE_URL` and `VITE_SUPABASE_URL` conflict across project hosts (HTTP `401` on `/api/copilot/*`; HTTP `503` on `/api/account-activity/*`).
+- **Explicit Staging Isolation & Secret Guardrails:** Staging is activated solely via explicit `KRYPTRION_ENV=staging` (unrecognized values fail closed), isolates `.env.staging*` loading from `.env` / `.env.bootstrap`, disables Vite auto-env scanning (`envDir: false`, `envPrefix: 'VITE_'`), blocks server-only secrets and sensitive key patterns from public/client staging configuration, enforces exact normalized staging origin parity (`https://jeotpwugwxrpgnpnnlqj.supabase.co`), and locks `bootstrap:admin:staging` to `--confirm-project=jeotpwugwxrpgnpnnlqj`. Full details are specified in [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md).
 
-### 8.2 Reliability & Availability
+### 8.2 Reliability, Availability & Deployment Isolation
 - Dev server binds to `PORT=3000` with graceful error recovery.
 - Copilot fallback to `gemini-3.1-flash-lite` provides resilient sub-second threat analysis even during upstream peak demand.
-- Express server serves production assets from `dist/` with SPA history fallback.
+- **Fail-Closed Staging Runtime & Separate Build Artifacts:** Express serves default production assets from `dist/` (`npm run build`) and isolated staging assets from `dist-staging/` (`npm run build:staging` / `npm run start:staging`). Both `dev:staging` and `start:staging` validate staging URL parity before mounting routes or Vite middleware, failing closed on missing or mismatched URLs while preserving existing default behavior when `KRYPTRION_ENV` is unset. Staging npm scripts require a POSIX shell (Linux/macOS/Cloud Run; Windows CMD and PowerShell are unsupported). See [ENVIRONMENT_CONFIGURATION.md](./ENVIRONMENT_CONFIGURATION.md).
 
 ### 8.3 Performance & Latency
 - Alert triage queue initial render < 200 ms.

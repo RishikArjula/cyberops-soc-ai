@@ -3,16 +3,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import dotenv from 'dotenv';
 import type { ViteDevServer } from 'vite';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 import type { CopilotRouterOptions } from './src/server/ai/copilotRouter';
 import type { AccountActivityRouterOptions } from './src/server/activity/accountActivityRouter';
+import type { EnvironmentFilePaths } from './src/server/env/environmentLoader';
 
 // Ensure TypeScript ESM execution:
 // If invoked via bare `node server.ts` (such as in Cloud Run production container),
@@ -50,6 +48,17 @@ if (!isTsxActive && process.env.NODE_ENV !== 'test') {
   await new Promise(() => {});
 }
 
+const {
+  prepareServerEnvironment,
+  resolveKryprionEnvironment,
+  STAGING_OUT_DIR,
+  STAGING_PROJECT_REF,
+} = await import('./src/server/env/environmentLoader');
+
+if (process.env.NODE_ENV !== 'test') {
+  prepareServerEnvironment();
+}
+
 /**
  * Determine the runtime port cleanly:
  * - In production (Cloud Run), the container injects PORT (typically 8080).
@@ -81,9 +90,15 @@ export interface ServerInstance {
 export interface CreateServerOptions {
   copilotOptions?: CopilotRouterOptions;
   accountActivityOptions?: AccountActivityRouterOptions;
+  envPaths?: EnvironmentFilePaths;
 }
 
 export async function createServer(options?: CreateServerOptions): Promise<ServerInstance> {
+  const envContext = prepareServerEnvironment({
+    env: process.env,
+    paths: options?.envPaths,
+  });
+  const isStaging = envContext.mode === 'staging';
   const app = express();
   const httpServer = http.createServer(app);
   let viteDevServer: ViteDevServer | undefined;
@@ -98,6 +113,7 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
       status: 'ok',
       timestamp: new Date().toISOString(),
       environment: isProd ? 'production' : 'development',
+      ...(isStaging ? { kryprionEnv: 'staging', targetProjectRef: STAGING_PROJECT_REF } : {}),
     });
   });
 
@@ -133,6 +149,7 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     viteDevServer = await createViteServer({
+      ...(isStaging ? { mode: 'staging' } : {}),
       server: {
         middlewareMode: true,
         // Bind Vite's WebSocket handler directly to the shared HTTP server.
@@ -144,9 +161,12 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
     });
     app.use(viteDevServer.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distDir = isStaging ? STAGING_OUT_DIR : 'dist';
+    const distPath = path.resolve(__dirname, distDir);
     if (!fs.existsSync(distPath)) {
-      console.warn('WARNING: dist/ directory not found. Please run "npm run build" to generate production assets.');
+      console.warn(
+        `WARNING: ${distDir}/ directory not found. Please run "${isStaging ? 'npm run build:staging' : 'npm run build'}" to generate production assets.`
+      );
     }
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
@@ -154,7 +174,7 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
-        res.status(503).json({ error: 'Application build in progress or dist/ missing' });
+        res.status(503).json({ error: `Application build in progress or ${distDir}/ missing` });
       }
     });
   }
@@ -186,10 +206,12 @@ export async function startServer(portOverride?: number): Promise<http.Server> {
   const host = '0.0.0.0';
 
   try {
+    const isStaging = resolveKryprionEnvironment(process.env) === 'staging';
     const { httpServer, close } = await createServer();
     
     httpServer.listen(port, host, () => {
-      console.log(`[CyberOps SOC] Server running on http://${host}:${port} (${isProd ? 'production' : 'development'})`);
+      const envSuffix = isStaging ? ` [KRYPTRION_ENV=staging:${STAGING_PROJECT_REF}]` : '';
+      console.log(`[CyberOps SOC] Server running on http://${host}:${port} (${isProd ? 'production' : 'development'})${envSuffix}`);
     });
 
     httpServer.on('error', (err: NodeJS.ErrnoException) => {

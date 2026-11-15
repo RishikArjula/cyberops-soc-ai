@@ -15,22 +15,53 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
-import dotenv from 'dotenv';
+import {
+  loadKryprionEnvironmentFiles,
+  normalizeAndValidateSupabaseUrl,
+  resolveKryprionEnvironment,
+  STAGING_PROJECT_REF,
+  validateStagingUrlParity,
+  type EnvironmentFilePaths,
+  type KryprionEnvironmentMode,
+} from '../src/server/env/environmentLoader';
 
 /**
  * Loads environment variables with predictable, explicit precedence:
- * 1. Process environment (process.env): actively exported shell variables take highest priority and are never overwritten.
- * 2. Ephemeral bootstrap file (.env.bootstrap): loaded first into unset keys, overriding baseline .env.
- * 3. Baseline environment file (.env): loaded second into any remaining unset keys as fallback defaults.
+ * - Default mode (KRYPTRION_ENV unset):
+ *   1. Process environment (process.env): actively exported shell variables win.
+ *   2. Ephemeral bootstrap file (.env.bootstrap): loaded first into unset keys.
+ *   3. Baseline environment file (.env): loaded second into remaining unset keys.
+ * - Staging mode (KRYPTRION_ENV=staging):
+ *   1. Process environment (process.env): externally injected variables win.
+ *   2. .env.staging.local (optional local staging overrides).
+ *   3. .env.staging.server (server-only staging secrets).
+ *   4. .env.staging (public frontend staging configuration only; secrets forbidden).
+ *   Never falls back to .env or .env.bootstrap.
  */
 export function loadBootstrapEnvironment(options?: {
   envPath?: string;
   bootstrapPath?: string;
+  stagingPath?: string;
+  stagingServerPath?: string;
+  stagingLocalPath?: string;
+  stagingBootstrapPath?: string;
+  rootDir?: string;
+  env?: Record<string, string | undefined>;
 }) {
-  // 1. Ephemeral .env.bootstrap loaded first without override (process.env wins)
-  dotenv.config({ path: options?.bootstrapPath || '.env.bootstrap' });
-  // 2. Baseline .env loaded second without override (process.env and .env.bootstrap win)
-  dotenv.config({ path: options?.envPath || '.env' });
+  const paths: EnvironmentFilePaths = {
+    rootDir: options?.rootDir,
+    envPath: options?.envPath,
+    bootstrapPath: options?.bootstrapPath,
+    stagingPath: options?.stagingPath,
+    stagingServerPath: options?.stagingServerPath,
+    stagingLocalPath: options?.stagingLocalPath,
+    stagingBootstrapPath: options?.stagingBootstrapPath,
+  };
+  return loadKryprionEnvironmentFiles({
+    context: 'bootstrap',
+    env: options?.env,
+    paths,
+  });
 }
 
 // Initialize environment configuration upon module load
@@ -38,9 +69,11 @@ loadBootstrapEnvironment();
 
 export interface BootstrapConfig {
   supabaseUrl: string;
+  viteSupabaseUrl?: string;
   serviceRoleKey: string;
   adminEmail: string;
   confirmedProject?: string;
+  kryprionEnv?: string;
 }
 
 export interface BootstrapValidationResult {
@@ -49,18 +82,36 @@ export interface BootstrapValidationResult {
   sanitizedConfig?: {
     supabaseHost: string;
     adminEmail: string;
+    mode: KryprionEnvironmentMode;
+    projectRef: string;
   };
 }
 
 /**
  * Resolves the bootstrap configuration from overrides and environment with strict precedence.
  */
-export function resolveBootstrapConfig(envOverrides?: Partial<BootstrapConfig>): BootstrapConfig {
+export function resolveBootstrapConfig(
+  envOverrides?: Partial<BootstrapConfig>,
+  sourceEnv: Record<string, string | undefined> = process.env
+): BootstrapConfig {
+  const hasExplicitUrlOverride = envOverrides !== undefined && 'supabaseUrl' in envOverrides;
+  const serverUrl = hasExplicitUrlOverride
+    ? (envOverrides?.supabaseUrl || '').trim()
+    : (sourceEnv.SUPABASE_URL || '').trim();
+  const clientUrl =
+    envOverrides !== undefined && 'viteSupabaseUrl' in envOverrides
+      ? (envOverrides.viteSupabaseUrl || '').trim()
+      : hasExplicitUrlOverride
+        ? ''
+        : (sourceEnv.VITE_SUPABASE_URL || '').trim();
+
   return {
-    supabaseUrl: (envOverrides?.supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim(),
-    serviceRoleKey: (envOverrides?.serviceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
-    adminEmail: (envOverrides?.adminEmail || process.env.INITIAL_SUPER_ADMIN_EMAIL || '').trim(),
-    confirmedProject: (envOverrides?.confirmedProject || process.env.CONFIRM_SUPABASE_PROJECT || '').trim(),
+    supabaseUrl: serverUrl || clientUrl,
+    viteSupabaseUrl: clientUrl || undefined,
+    serviceRoleKey: (envOverrides?.serviceRoleKey ?? sourceEnv.SUPABASE_SERVICE_ROLE_KEY ?? '').trim(),
+    adminEmail: (envOverrides?.adminEmail ?? sourceEnv.INITIAL_SUPER_ADMIN_EMAIL ?? '').trim(),
+    confirmedProject: (envOverrides?.confirmedProject ?? sourceEnv.CONFIRM_SUPABASE_PROJECT ?? '').trim(),
+    kryprionEnv: (envOverrides?.kryprionEnv ?? sourceEnv.KRYPTRION_ENV ?? '').trim() || undefined,
   };
 }
 
@@ -73,8 +124,11 @@ export function sanitizeErrorMessage(message: string, secretKey?: string): strin
   if (secretKey && secretKey.length > 8) {
     sanitized = sanitized.split(secretKey).join('[REDACTED_SECRET]');
   }
-  // Redact standard JWTs and service keys
-  sanitized = sanitized.replace(/eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, '[REDACTED_TOKEN]');
+  // Redact standard JWTs, Supabase secret keys, and Google API keys
+  sanitized = sanitized
+    .replace(/eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, '[REDACTED_TOKEN]')
+    .replace(/\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+\b/g, '[REDACTED_SECRET]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_SECRET]');
   return sanitized;
 }
 
@@ -82,7 +136,19 @@ export function sanitizeErrorMessage(message: string, secretKey?: string): strin
  * Validates bootstrap configuration without leaking secrets.
  */
 export function validateBootstrapConfig(config: Partial<BootstrapConfig>, cliProjectArg?: string): BootstrapValidationResult {
+  let mode: KryprionEnvironmentMode;
+  try {
+    mode = resolveKryprionEnvironment({ KRYPTRION_ENV: config.kryprionEnv });
+  } catch (err) {
+    return {
+      valid: false,
+      error: err instanceof Error ? err.message : 'Unsupported KRYPTRION_ENV value.',
+    };
+  }
+
+  const isStaging = mode === 'staging';
   const url = (config.supabaseUrl || '').trim();
+  const viteUrl = (config.viteSupabaseUrl || '').trim();
   const key = (config.serviceRoleKey || '').trim();
   const email = (config.adminEmail || '').trim().toLowerCase();
   const confirmedProject = (cliProjectArg || config.confirmedProject || '').trim();
@@ -103,14 +169,49 @@ export function validateBootstrapConfig(config: Partial<BootstrapConfig>, cliPro
     return { valid: false, error: 'Missing SUPABASE_URL (or VITE_SUPABASE_URL) in environment.' };
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(url);
-    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-      return { valid: false, error: 'Invalid SUPABASE_URL protocol. Must be https:// (or http:// for local emulator).' };
+  const normalizedUrl = normalizeAndValidateSupabaseUrl(url);
+  if (!normalizedUrl) {
+    return { valid: false, error: 'Invalid or malformed SUPABASE_URL format.' };
+  }
+
+  // Enforce parity if both SUPABASE_URL and VITE_SUPABASE_URL are present
+  if (viteUrl) {
+    const normalizedViteUrl = normalizeAndValidateSupabaseUrl(viteUrl);
+    if (!normalizedViteUrl) {
+      return {
+        valid: false,
+        error: 'Invalid or malformed VITE_SUPABASE_URL format.',
+      };
     }
-  } catch {
-    return { valid: false, error: 'Malformed SUPABASE_URL format.' };
+    if (normalizedUrl !== normalizedViteUrl) {
+      return {
+        valid: false,
+        error: `Production/staging URL mismatch: SUPABASE_URL ("${normalizedUrl}") does not match VITE_SUPABASE_URL ("${normalizedViteUrl}").`,
+      };
+    }
+  }
+
+  const parsedUrl = new URL(normalizedUrl);
+  const expectedHost = parsedUrl.hostname.toLowerCase();
+  const projectRef = expectedHost.split('.')[0];
+
+  if (isStaging) {
+    const stagingParity = validateStagingUrlParity(
+      {
+        SUPABASE_URL: normalizedUrl,
+        ...(viteUrl ? { VITE_SUPABASE_URL: viteUrl } : {}),
+      },
+      { requireConfigured: true }
+    );
+    if (!stagingParity.ok) {
+      return {
+        valid: false,
+        error:
+          stagingParity.reason === 'project_mismatch' || stagingParity.reason === 'parity_mismatch'
+            ? `Production/staging URL mismatch: ${stagingParity.error}`
+            : stagingParity.error,
+      };
+    }
   }
 
   if (!key) {
@@ -128,20 +229,29 @@ export function validateBootstrapConfig(config: Partial<BootstrapConfig>, cliPro
   if (!confirmedProject) {
     return {
       valid: false,
-      error: `Project confirmation required. You must pass --confirm-project=${parsedUrl.hostname} or set CONFIRM_SUPABASE_PROJECT to prevent accidental execution against the wrong database.`,
+      error: isStaging
+        ? `Project confirmation required. For staging, pass --confirm-project=${STAGING_PROJECT_REF} or set CONFIRM_SUPABASE_PROJECT=${STAGING_PROJECT_REF}.`
+        : `Project confirmation required. You must pass --confirm-project=${parsedUrl.hostname} or set CONFIRM_SUPABASE_PROJECT to prevent accidental execution against the wrong database.`,
     };
   }
 
-  // Verify that the confirmed project matches the URL hostname or project reference
-  const expectedHost = parsedUrl.hostname.toLowerCase();
-  const projectRef = expectedHost.split('.')[0];
-  const normalizedConfirmed = confirmedProject.toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+  if (isStaging) {
+    if (confirmedProject !== STAGING_PROJECT_REF) {
+      return {
+        valid: false,
+        error: `Staging project confirmation mismatch: Expected exact staging project reference "${STAGING_PROJECT_REF}", but received "${confirmedProject}".`,
+      };
+    }
+  } else {
+    // Verify that the confirmed project matches the URL hostname or project reference
+    const normalizedConfirmed = confirmedProject.toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
 
-  if (normalizedConfirmed !== expectedHost && normalizedConfirmed !== projectRef) {
-    return {
-      valid: false,
-      error: `Project confirmation mismatch: Expected "${expectedHost}" or "${projectRef}", but received "${confirmedProject}".`,
-    };
+    if (normalizedConfirmed !== expectedHost && normalizedConfirmed !== projectRef) {
+      return {
+        valid: false,
+        error: `Project confirmation mismatch: Expected "${expectedHost}" or "${projectRef}", but received "${confirmedProject}".`,
+      };
+    }
   }
 
   return {
@@ -149,6 +259,8 @@ export function validateBootstrapConfig(config: Partial<BootstrapConfig>, cliPro
     sanitizedConfig: {
       supabaseHost: expectedHost,
       adminEmail: email,
+      mode,
+      projectRef,
     },
   };
 }
@@ -166,7 +278,8 @@ export async function runBootstrap(envOverrides?: Partial<BootstrapConfig>, cliP
     return { success: false, error: sanitizedError };
   }
 
-  const { supabaseHost, adminEmail } = validation.sanitizedConfig;
+  const { supabaseHost, adminEmail, mode } = validation.sanitizedConfig;
+  console.log(`[BOOTSTRAP INITIATING] Environment Mode: ${mode}`);
   console.log(`[BOOTSTRAP INITIATING] Target Host: ${supabaseHost}`);
   console.log(`[BOOTSTRAP INITIATING] Designated Super Admin: ${adminEmail}`);
 
@@ -225,7 +338,7 @@ if (isDirectCli) {
   let projectArg: string | undefined;
   for (const arg of process.argv.slice(2)) {
     if (arg.startsWith('--confirm-project=')) {
-      projectArg = arg.split('=')[1];
+      projectArg = arg.slice('--confirm-project='.length);
     }
   }
 

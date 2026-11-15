@@ -468,20 +468,21 @@ KRYPTION integrates Google Gemini server-side via the modern `@google/genai` Typ
 
 ```
 kryptrion-cyberops-soc/
-├── .env.example                    # Template configuration file with placeholder values
-├── .gitignore                      # Excludes node_modules, dist, .env*, and logs
+├── .env.example                    # Default template configuration file with placeholder values
+├── .env.staging.example            # Public-only staging frontend template (KRYPTRION-STAGING)
+├── .gitignore                      # Excludes node_modules, dist, dist-staging, .env*, and logs
 ├── bun.lock                        # Bun lockfile (v2 JSON)
 ├── CHANGELOG.md                    # Project changelog with version history
 ├── index.html                      # HTML entry point, SEO meta, theme initialization
 ├── metadata.json                   # Applet configuration & server-side Gemini capability
 ├── package.json                    # Dependencies, scripts, and project metadata
-├── server.ts                       # Dual-mode Express server (API routes + Vite integration)
+├── server.ts                       # Dual-mode Express server (API routes + Vite/static integration)
 ├── tsconfig.json                   # TypeScript compiler configuration
-├── vite.config.ts                  # Vite + React + Tailwind v4 build configuration
+├── vite.config.ts                  # Vite + React + Tailwind v4 build config (dist/ & dist-staging/)
 ├── docs/
-│   ├── ENVIRONMENT_CONFIGURATION.md # Frontend/backend env precedence & fail-closed rules
+│   ├── ENVIRONMENT_CONFIGURATION.md # Frontend/backend env precedence, staging isolation & fail-closed rules
 │   ├── REQUIREMENTS.md             # Functional, non-functional, and status specification
-│   └── SUPER_ADMIN_BOOTSTRAP.md    # One-time Super Admin bootstrap manual
+│   └── SUPER_ADMIN_BOOTSTRAP.md    # One-time Super Admin bootstrap manual (default & staging)
 ├── scripts/
 │   └── bootstrapAdmin.ts           # Standalone CLI tool to initialize Super Admin
 ├── supabase/
@@ -491,7 +492,14 @@ kryptrion-cyberops-soc/
 │       ├── 20261015000000_initial_cyberops_soc_schema.sql
 │       ├── 20261016000000_user_registration_and_governance.sql
 │       ├── 20261031021500_super_admin_reference_datasets_aggregate_rpc.sql
-│       └── 20261104000000_detection_improvement_recommendations.sql
+│       ├── 20261104000000_detection_improvement_recommendations.sql
+│       ├── 20261113000000_account_activity_history.sql
+│       ├── 20261114000000_account_activity_retention_180d.sql
+│       ├── 20261114000100_auth_deletion_fk_compatibility.sql
+│       ├── 20261114000200_harden_account_activity_service_role_grants.sql
+│       ├── 20261114000300_secure_platform_bootstrap_state.sql
+│       ├── 20261115000000_platform_identity_and_governance_upgrade.sql
+│       └── 20261115000100_harden_service_role_and_security_definer_functions.sql
 └── src/
     ├── App.tsx                     # Main application component and view orchestrator
     ├── index.css                   # Global Tailwind CSS v4 styling
@@ -527,14 +535,19 @@ kryptrion-cyberops-soc/
     │   ├── local/                  # In-memory repositories for offline demo mode
     │   └── supabase/               # PostgreSQL Supabase live repositories
     ├── server/
-    │   └── ai/                     # Server-side AI Copilot modules
-    │       ├── copilotAuth.ts      # Cryptographic JWT authentication middleware
-    │       ├── copilotContextAssembler.ts # Role-scoped prompt constructor
-    │       ├── copilotIntentDetector.ts   # Automatic intent and entity detection
-    │       ├── copilotRouter.ts    # Express router for /api/copilot
-    │       ├── copilotUsageControl.ts # Concurrency & rate-limiting controllers
-    │       ├── geminiClient.ts     # @google/genai service with secret redaction
-    │       └── types.ts            # Shared Copilot TypeScript types
+    │   ├── activity/               # Server-side verified account activity API & service
+    │   │   ├── accountActivityRouter.ts
+    │   │   └── accountActivityService.ts
+    │   ├── ai/                     # Server-side AI Copilot modules
+    │   │   ├── copilotAuth.ts      # Cryptographic JWT authentication middleware
+    │   │   ├── copilotContextAssembler.ts # Role-scoped prompt constructor
+    │   │   ├── copilotIntentDetector.ts   # Automatic intent and entity detection
+    │   │   ├── copilotRouter.ts    # Express router for /api/copilot
+    │   │   ├── copilotUsageControl.ts # Concurrency & rate-limiting controllers
+    │   │   ├── geminiClient.ts     # @google/genai service with secret redaction
+    │   │   └── types.ts            # Shared Copilot TypeScript types
+    │   └── env/
+    │       └── environmentLoader.ts # Explicit KRYPTRION_ENV=staging isolation & URL parity loader
     ├── services/                   # Business logic and domain services
     │   ├── adminGovernanceService.ts
     │   ├── alertMetricsService.ts
@@ -548,7 +561,7 @@ kryptrion-cyberops-soc/
     │   ├── platformDiagnosticsService.ts
     │   ├── simulatedDetectionEngine.ts
     │   └── superAdminAggregateService.ts
-    ├── test/                       # 45+ automated verification and integration test suites
+    ├── test/                       # Automated verification and integration test suites (incl. stagingEnvironmentTest.ts)
     ├── types/                      # Domain TypeScript interfaces and types
     └── utils/
         └── timeUtils.ts            # IST timezone formatting (12-hour AM/PM) and UTC ISO converters
@@ -595,11 +608,13 @@ Before installing KRYPTION, ensure the following are installed:
 
 ## 17. Environment Variable Configuration
 
-All environment variables are specified in `.env.example`. Replace placeholders with your actual deployment keys:
+### Default Configuration (`.env`)
+
+All default environment variables are specified in `.env.example`. Replace placeholders with your actual deployment keys:
 
 ```ini
 # ==============================================================================
-# CyberOps SOC — Environment Configuration Specification
+# KRYPTRION — Environment Configuration Specification
 # ==============================================================================
 
 # Application Runtime Port
@@ -629,18 +644,27 @@ GEMINI_API_KEY="AIzaSyYourGeminiApiKeyHere"
 COPILOT_MODEL="gemini-3.1-flash-lite"
 ```
 
-> **Security Note:** If `VITE_SUPABASE_URL` is omitted or set to placeholders, the platform automatically starts in **Development Demo Mode** with local in-memory storage, allowing evaluators to explore without external dependencies.
->
-> For detailed frontend vs. backend variable precedence (`SUPABASE_URL` -> `VITE_SUPABASE_URL`), URL validation, and fail-closed security behavior, see [docs/ENVIRONMENT_CONFIGURATION.md](docs/ENVIRONMENT_CONFIGURATION.md).
+> **Default Mode Note:** When `KRYPTRION_ENV` is unset, `server.ts` loads `.env` only, `scripts/bootstrapAdmin.ts` loads `.env.bootstrap` then `.env`, and staging files (`.env.staging*`) are ignored. If `VITE_SUPABASE_URL` is omitted or set to placeholders in default development mode, the platform enters **Development Demo Mode** with local in-memory storage.
+
+### Isolated Staging Setup (`KRYPTRION_ENV=staging`)
+
+KRYPTRION provides an explicit, fail-closed staging environment targeting **`KRYPTRION-STAGING`** (`https://jeotpwugwxrpgnpnnlqj.supabase.co`, project ref `jeotpwugwxrpgnpnnlqj`, region `ap-south-1`):
+
+1. **Public Frontend Variables (`.env.staging`):** Copy `.env.staging.example` to `.env.staging` and set **only** public `VITE_*` variables (`VITE_SUPABASE_URL="https://jeotpwugwxrpgnpnnlqj.supabase.co"` and `VITE_SUPABASE_ANON_KEY` or `VITE_SUPABASE_PUBLISHABLE_KEY`). Never place server secrets (`SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`, etc.) in `.env.staging`.
+2. **Confidential Server Secrets (`.env.staging.server` or Host Runtime Environment):** Store `SUPABASE_URL="https://jeotpwugwxrpgnpnnlqj.supabase.co"`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, and `INITIAL_SUPER_ADMIN_EMAIL` in `.env.staging.server` (or `.env.staging.local` / externally injected `process.env`).
+3. **Precedence & Isolation:** In staging mode (`KRYPTRION_ENV=staging`), precedence is `process.env > .env.staging.local > .env.staging.server > .env.staging`. `.env` and `.env.bootstrap` are **never** loaded, Vite disables automatic env-file loading (`envDir: false`, `envPrefix: 'VITE_'`), and both `dev:staging` and `start:staging` fail closed if staging URLs are missing, malformed, mismatched, or point to any origin other than `https://jeotpwugwxrpgnpnnlqj.supabase.co`.
+4. **Live Verification Status:** Staging isolation and build checks are verified locally, **but live staging database migration execution, Super Admin bootstrap, and live runtime smoke testing against `jeotpwugwxrpgnpnnlqj` have not yet occurred.**
+
+> For the complete environment variable precedence, URL validation, secret-pattern blocking, and fail-closed specification, see [docs/ENVIRONMENT_CONFIGURATION.md](docs/ENVIRONMENT_CONFIGURATION.md).
 
 ---
 
 ## 18. Development Commands
 
-Run the following commands using npm or bun:
+### Default Development & Verification Commands
 
 ```bash
-# Start development server on http://localhost:3000
+# Start default development server on http://localhost:3000
 npm run dev
 # or: bun run dev
 
@@ -648,7 +672,7 @@ npm run dev
 npm run lint
 # or: bun run lint
 
-# Run baseline sanity verification tests
+# Run baseline sanity & integration test suites
 npm test
 # or: bun run test
 
@@ -661,33 +685,60 @@ npm run test:copilot
 # Run Copilot Phase 1 automatic context & UX test suite
 npm run test:copilot:phase1
 
-# Clean build artifacts
+# Clean default build artifacts (dist/ and server.js)
 npm run clean
+```
+
+### Staging Development Commands (`KRYPTRION_ENV=staging`)
+
+> **POSIX Shell Requirement:** Staging npm scripts use inline environment assignments (`KRYPTRION_ENV=staging ...`) for Linux, macOS, Google AI Studio, and Cloud Run shells. **Windows CMD and PowerShell are not supported directly** (use WSL2 or a POSIX shell on Windows).
+
+```bash
+# Start staging development server (Express + Vite --mode staging; fails closed if staging URLs missing/invalid)
+npm run dev:staging
+
+# Run staging isolation, URL validation, secret guardrail & server fail-closed test suite (44 tests)
+npm run test:staging
+
+# Clean staging build artifacts (dist-staging/)
+npm run clean:staging
 ```
 
 ---
 
 ## 19. Production Build Instructions
 
-To build the client bundle and verify deployment readiness:
+### Default Production Build & Runtime (`dist/`)
 
 ```bash
-# 1. Clean prior build outputs
+# 1. Clean prior default build outputs
 npm run clean
 
-# 2. Compile TypeScript and build production assets with Vite
+# 2. Build default production assets with Vite into dist/
 npm run build
 
-# 3. Start production server (serves dist/ assets on port 3000 or Cloud Run $PORT)
+# 3. Preview or start default production server (serves dist/ on port 3000 or Cloud Run $PORT)
+npm run preview
 npm start
 ```
 
-### Build Output Verification
-- Assets are output to `/dist`.
-- `dist/index.html` (approx. 2.2 kB)
-- `dist/assets/index-[hash].css` (approx. 198 kB)
-- `dist/assets/index-[hash].js` (approx. 2.0 MB minified bundle)
-- Build time: ~2.4 seconds with zero compilation errors.
+### Staging Build, Preview & Runtime (`dist-staging/`)
+
+```bash
+# 1. Clean prior staging build outputs (dist-staging/)
+npm run clean:staging
+
+# 2. Build isolated staging bundle into dist-staging/ (envDir: false, --mode staging)
+npm run build:staging
+
+# 3. Preview compiled staging bundle or start staging production-like Express server (serves dist-staging/)
+npm run preview:staging
+npm run start:staging
+```
+
+### Build Output Separation
+- Default builds (`npm run build`) emit assets to `dist/`.
+- Staging builds (`npm run build:staging`) emit assets to `dist-staging/`, keeping staging and production build artifacts strictly isolated.
 
 ---
 
@@ -707,10 +758,15 @@ To provision live PostgreSQL storage on Supabase:
    - Run `supabase/seed.sql` to initialize the bootstrap state record and baseline audit log.
 4. **Bootstrap Initial Super Admin:**
    - Register an administrator account on the `/signup` screen using `INITIAL_SUPER_ADMIN_EMAIL`.
-   - Run the standalone bootstrap script:
+   - **Default / Production Target:**
      ```bash
      npm run bootstrap:admin -- --confirm-project=your-project-id.supabase.co
      ```
+   - **Staging Target (`KRYPTRION-STAGING` — exact project ref confirmation required):**
+     ```bash
+     npm run bootstrap:admin:staging -- --confirm-project=jeotpwugwxrpgnpnnlqj
+     ```
+     *(Note: Live staging migration execution and staging bootstrap against `jeotpwugwxrpgnpnnlqj` have not yet been executed. See [docs/SUPER_ADMIN_BOOTSTRAP.md](docs/SUPER_ADMIN_BOOTSTRAP.md) for full staging and default bootstrap guardrails.)*
    - Sign in as the Super Admin at `/login` and access the Platform Governance dashboard at `/admin`.
 
 ---
@@ -742,12 +798,16 @@ The repository includes over 45 comprehensive test suites located in `src/test/`
 | `src/test/geminiSmokeReportingTest.ts` | Offline exit codes, 503 high demand handling, timeout resilience | 5 Tests |
 | `src/test/incidentResponseLifecycleTest.ts` | 5-stage collaborative incident response lifecycle | Full Suite |
 | `src/test/itOperationsKnowledgeTest.ts` | IT Operations knowledge overview, metrics, and dataset verification | Full Suite |
+| `src/test/stagingEnvironmentTest.ts` | Explicit `KRYPTRION_ENV=staging` isolation, URL bypass rejection, secret guards, `dev:staging`/`runBootstrap()` fail-closed checks | 44 Tests |
 | `src/test/superAdminAggregateRpcTest.ts` | RPC contract, 31 metrics, placeholder sentinels, zero Cartesian product | Full Suite |
 
 ### Running the Test Suites
 ```bash
-# Run all primary unit, integration, and Copilot test suites (247 tests)
+# Run all primary unit, integration, and Copilot test suites
 npm test
+
+# Run explicit staging environment isolation & security suite (44 tests)
+npm run test:staging
 
 # Run Copilot Phase 2 Grounded RAG test suite (38 tests)
 npm run test:copilot:phase2
@@ -755,11 +815,14 @@ npm run test:copilot:phase2
 # Run Copilot Phase 1 Automatic Context & UX test suite (33 tests)
 npm run test:copilot:phase1
 
-# Run complete Copilot test matrix (244 tests)
+# Run complete Copilot test matrix
 npm run test:copilot
 
-# Run Auth & Governance suite (118 tests)
+# Run Auth & Governance suite
 npm run test:auth
+
+# Run Account Activity suite
+npm run test:activity
 
 # Run IT Operations knowledge verification suite
 npx tsx src/test/itOperationsKnowledgeTest.ts
@@ -773,10 +836,10 @@ npx tsx src/test/sanityCheck.ts
 ## 23. Deployment Information
 
 ### Containerization & Cloud Run
-KRYPTION is container-ready and fully compatible with Google Cloud Run, AWS ECS, or Docker:
+KRYPTRION is container-ready and fully compatible with Google Cloud Run, AWS ECS, or Docker:
 - **Port Binding:** Evaluates `PORT` (or Cloud Run default `8080`), falling back to `3000` in development.
 - **Dual Process Management:** `server.ts` bootstraps TypeScript ESM execution via `tsx` or direct Node execution.
-- **Static Asset Serving:** In production (`NODE_ENV=production`), Express directly serves optimized static files from `dist/` with an SPA HTML5 history fallback.
+- **Static Asset Serving:** In production (`NODE_ENV=production`), Express serves `dist/` by default (`npm start`), or `dist-staging/` when `KRYPTRION_ENV=staging` (`npm run start:staging`), with an SPA HTML5 history fallback and `/healthz` environment metadata (`kryprionEnv` and `targetProjectRef` reported when staging is active).
 
 ---
 
