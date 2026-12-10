@@ -65,7 +65,7 @@ export class LocalAlertRepository implements IAlertRepository {
   async getAlertsForUser(
     user: UserProfile,
     filter?: Partial<AlertFilterOptions>,
-    assignedAlertIds: string[] = ['ALT-2026-1046', 'ALT-2026-1047'] // Task-linked alerts for IT Operations
+    assignedAlertIds: string[] = []
   ): Promise<SecurityAlert[]> {
     let list = this.getStorageData();
 
@@ -136,7 +136,7 @@ export class LocalAlertRepository implements IAlertRepository {
   async getAlertByIdForUser(
     user: UserProfile,
     id: string,
-    assignedAlertIds: string[] = ['ALT-2026-1046', 'ALT-2026-1047']
+    assignedAlertIds: string[] = []
   ): Promise<SecurityAlert | null> {
     const list = this.getStorageData();
     const alert = list.find((a) => a.id === id);

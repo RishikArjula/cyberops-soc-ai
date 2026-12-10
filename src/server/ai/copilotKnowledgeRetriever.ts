@@ -19,17 +19,163 @@
  */
 
 import { UserProfile, AccessDeniedError } from '../../types/auth';
-import { getSupabaseClient, isSupabaseConfigured } from '../../lib/supabaseClient';
 import { RepositoryBundle, getRepositories } from '../../repositories';
 import { RetrievedKnowledgeRecord, CopilotContextType } from './types';
-import { sanitizeUntrustedContent } from './copilotContextAssembler';
+import {
+  sanitizeUntrustedContent,
+  evaluateDeterministicTriageSummary,
+} from './copilotContextAssembler';
+import { maskEmailAddresses } from './copilotResponseFormatter';
 import { normalizeAttackId } from '../../utils/mitreUtils';
+
+const SAFE_TECHNIQUE_ID_REGEX = /^T\d{4}(?:\.\d{3})?$/i;
+const POSTGREST_FORBIDDEN_CHARS_REGEX = /[.,()*%\\"'=:;|<>]/;
+const SAFE_SEARCH_TERM_REGEX = /^[A-Za-z0-9_-]{3,48}$/;
+const SAFE_ID_SEGMENT_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_CITATION_ID_REGEX = /^(KNOW|ALERT|TASK|AUDIT)-[A-Za-z0-9._-]+$/;
+
+const SEARCH_STOPWORDS = new Set([
+  'what', 'which', 'where', 'when', 'who', 'whom', 'whose', 'why', 'how',
+  'explain', 'describe', 'tell', 'show', 'list', 'find', 'give', 'provide',
+  'summarize', 'analyze', 'review', 'investigate', 'check', 'can', 'could',
+  'would', 'should', 'does', 'did', 'are', 'was', 'were', 'will', 'have',
+  'has', 'had', 'the', 'this', 'that', 'these', 'those', 'for', 'from',
+  'with', 'about', 'into', 'onto', 'over', 'under', 'and', 'but', 'not',
+  'all', 'any', 'our', 'your', 'please', 'help', 'exists', 'exist',
+  'using', 'used', 'there', 'here', 'some', 'more', 'most', 'only',
+]);
+
+/**
+ * Validates and normalizes an ATT&CK technique or sub-technique ID.
+ * Returns undefined if missing or malformed so synthetic IDs like 'TXXXX' are never fabricated.
+ */
+export function validateTechniqueId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = normalizeAttackId(raw.trim());
+  if (!normalized || !SAFE_TECHNIQUE_ID_REGEX.test(normalized)) {
+    return undefined;
+  }
+  return normalized.toUpperCase();
+}
+
+/**
+ * Validates an identifier segment used to construct deterministic citations.
+ */
+export function validateCitationSegment(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_ID_SEGMENT_REGEX.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a full citation ID before exposing it in prompts or API responses.
+ */
+export function isValidCitationId(citationId: unknown): citationId is string {
+  return typeof citationId === 'string' && SAFE_CITATION_ID_REGEX.test(citationId);
+}
+
+/**
+ * Extracts bounded, non-stopword search keywords from query text while strictly
+ * rejecting tokens containing PostgREST filter metacharacters or injection syntax.
+ */
+export function sanitizePostgrestSearchTerms(rawQuery: string, maxTerms = 3): string[] {
+  if (!rawQuery || typeof rawQuery !== 'string') {
+    return [];
+  }
+
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const tokens = rawQuery.trim().split(/\s+/);
+
+  for (const token of tokens) {
+    const cleaned = token.replace(/^[?!:;]+|[?!:;]+$/g, '');
+    if (!cleaned || POSTGREST_FORBIDDEN_CHARS_REGEX.test(cleaned)) {
+      continue;
+    }
+    if (!SAFE_SEARCH_TERM_REGEX.test(cleaned)) {
+      continue;
+    }
+    const lower = cleaned.toLowerCase();
+    if (SEARCH_STOPWORDS.has(lower) || seen.has(lower)) {
+      continue;
+    }
+    seen.add(lower);
+    results.push(cleaned);
+    if (results.length >= maxTerms) {
+      break;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Sanitizes user-supplied query text before constructing a PostgREST .or() ilike filter.
+ * Strips harmless trailing sentence punctuation, skips generic stopwords, and rejects any token
+ * containing PostgREST filter metacharacters or operators so filter injection is impossible.
+ */
+export function sanitizePostgrestSearchTerm(rawQuery: string): string | null {
+  const terms = sanitizePostgrestSearchTerms(rawQuery, 1);
+  return terms.length > 0 ? terms[0] : null;
+}
+
+function rankKnowledgeRows<T>(
+  rows: T[],
+  searchTerms: string[],
+  extractFields: (row: T) => Array<{ text: string | null | undefined; weight: number }>
+): T[] {
+  if (rows.length <= 1 || searchTerms.length === 0) {
+    return rows;
+  }
+
+  const lowerTerms = searchTerms.map((t) => t.toLowerCase());
+
+  return rows
+    .map((row, index) => {
+      const fields = extractFields(row);
+      let score = 0;
+      const matchedTerms = new Set<string>();
+
+      for (const term of lowerTerms) {
+        for (const { text, weight } of fields) {
+          if (typeof text === 'string' && text.toLowerCase().includes(term)) {
+            score += weight;
+            matchedTerms.add(term);
+          }
+        }
+      }
+
+      // Reward matching multiple distinct query keywords
+      score += matchedTerms.size * 10;
+      return { row, score, index };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.row);
+}
 
 export interface KnowledgeQueryOptions {
   query: string;
   contextType: CopilotContextType;
   entityId?: string;
+  hostName?: string;
   limit?: number;
+}
+
+function normalizeHostToken(raw?: string): string {
+  if (!raw) return '';
+  return raw.replace(/^[A-Za-z0-9_-]+\\/, '').split(' ')[0].trim().toUpperCase().split('.')[0];
+}
+
+function matchesRequestedHost(candidate: string | undefined, hostName: string, fqdn?: string): boolean {
+  const target = normalizeHostToken(hostName);
+  if (!target) return false;
+  return normalizeHostToken(candidate) === target || normalizeHostToken(fqdn) === target;
 }
 
 export class CopilotKnowledgeRetriever {
@@ -43,9 +189,16 @@ export class CopilotKnowledgeRetriever {
     customBundle?: RepositoryBundle
   ): Promise<RetrievedKnowledgeRecord[]> {
     const { role } = user;
-    const { query, contextType, entityId } = options;
+    const { query, contextType, entityId, hostName } = options;
+    const trimmedHostName = hostName?.trim() || undefined;
     const limit = Math.min(Math.max(options.limit || 5, 1), 5); // Bound between 1 and 5
     const repos = customBundle || getRepositories();
+
+    if (repos.isLive && !repos.supabaseClient) {
+      throw new Error(
+        '[CopilotKnowledgeRetriever] Live Supabase repository mode requires a request-scoped Supabase client.'
+      );
+    }
 
     // 1. Super Admin Isolation Guard: Platform governance only
     if (role === 'super_admin') {
@@ -63,6 +216,13 @@ export class CopilotKnowledgeRetriever {
           role
         );
       }
+      if (trimmedHostName) {
+        throw new AccessDeniedError(
+          `Access Denied: Super Admin cannot query operational host "${trimmedHostName}". Platform administration and governance only.`,
+          'platform:admin',
+          role
+        );
+      }
       return this.retrieveSuperAdminGovernanceKnowledge(user, repos, limit);
     }
 
@@ -73,9 +233,9 @@ export class CopilotKnowledgeRetriever {
     const taskMatch = cleanQuery.match(/\b(TSK-\d{4}-\d{3,6}|TSK-[A-Za-z0-9_-]+)\b/i);
 
     const targetTechId = techMatch
-      ? (normalizeAttackId(techMatch[1]) || undefined)
-      : entityId && entityId.startsWith('T')
-        ? (normalizeAttackId(entityId) || undefined)
+      ? validateTechniqueId(techMatch[1])
+      : entityId && /^t\d{4}/i.test(entityId.trim())
+        ? validateTechniqueId(entityId)
         : undefined;
     const targetAlertId = alertMatch
       ? alertMatch[1].toUpperCase()
@@ -97,6 +257,7 @@ export class CopilotKnowledgeRetriever {
         targetTechId,
         cleanQuery,
         targetAlertId,
+        trimmedHostName,
         repos,
         limit
       );
@@ -107,6 +268,7 @@ export class CopilotKnowledgeRetriever {
         targetTechId,
         cleanQuery,
         targetAlertId,
+        trimmedHostName,
         repos,
         limit
       );
@@ -118,13 +280,30 @@ export class CopilotKnowledgeRetriever {
         cleanQuery,
         targetTaskId,
         targetAlertId,
+        trimmedHostName,
         repos,
         limit
       );
       results.push(...itRecords);
     }
 
-    return results.slice(0, limit);
+    const deduped: RetrievedKnowledgeRecord[] = [];
+    const seenCitations = new Set<string>();
+    for (const rec of results) {
+      if (!isValidCitationId(rec.citationId)) {
+        continue;
+      }
+      if (seenCitations.has(rec.citationId)) {
+        continue;
+      }
+      seenCitations.add(rec.citationId);
+      deduped.push(rec);
+      if (deduped.length >= limit) {
+        break;
+      }
+    }
+
+    return deduped;
   }
 
   /**
@@ -138,35 +317,50 @@ export class CopilotKnowledgeRetriever {
     techniqueId: string | undefined,
     query: string,
     alertId: string | undefined,
+    hostName: string | undefined,
     repos: RepositoryBundle,
     limit: number
   ): Promise<RetrievedKnowledgeRecord[]> {
     const records: RetrievedKnowledgeRecord[] = [];
+    let effectiveTechniqueId = techniqueId;
 
     // Query alert if referenced
     if (alertId) {
       try {
         const alert = await repos.alertRepo.getAlertByIdForUser(user, alertId);
         if (alert) {
-          records.push({
-            citationId: `ALERT-${alert.id}`,
-            sourceTable: 'alerts',
-            techniqueId: alert.mitreTechniqueId,
-            title: alert.title,
-            confidence: 'high',
-            details: {
-              severity: alert.severity,
-              status: alert.status,
-              targetHost: alert.hostName,
-              technique: alert.mitreTechniqueId,
-              tactic: alert.mitreTacticId,
-              analystNotes:
-                Array.isArray(alert.analystNotes) && alert.analystNotes.length > 0
-                  ? alert.analystNotes.join('; ')
-                  : 'None',
-              evidence: typeof alert.evidence === 'object' ? JSON.stringify(alert.evidence) : alert.evidence,
-            },
-          });
+          if (!effectiveTechniqueId) {
+            effectiveTechniqueId = validateTechniqueId(alert.mitreTechniqueId);
+          }
+          const citationId = `ALERT-${alert.id}`;
+          if (isValidCitationId(citationId)) {
+            const hasEvidence =
+              alert.evidence &&
+              typeof alert.evidence === 'object' &&
+              Object.keys(alert.evidence).length > 0;
+            records.push({
+              citationId,
+              sourceTable: 'alerts',
+              techniqueId: validateTechniqueId(alert.mitreTechniqueId),
+              title: alert.title?.trim() || 'Unavailable',
+              confidence: 'high',
+              details: {
+                severity: alert.severity || 'Unavailable',
+                status: alert.status || 'Unavailable',
+                targetHost: alert.hostName?.trim() || 'Unavailable',
+                technique: validateTechniqueId(alert.mitreTechniqueId) || 'Unavailable',
+                tactic: alert.mitreTacticId?.trim() || 'Unavailable',
+                provenance: alert.provenance?.trim() || 'Not recorded',
+                analystNotes: alert.analystNotesUnavailable
+                  ? 'Unavailable (analyst investigation notes could not be retrieved due to a repository error)'
+                  : Array.isArray(alert.analystNotes) && alert.analystNotes.length > 0
+                    ? alert.analystNotes.join('; ')
+                    : 'None',
+                evidence: hasEvidence ? JSON.stringify(alert.evidence) : 'Unavailable',
+                deterministicTriageRules: evaluateDeterministicTriageSummary(alert),
+              },
+            });
+          }
         }
       } catch (alertErr) {
         if (repos.isLive) {
@@ -175,28 +369,81 @@ export class CopilotKnowledgeRetriever {
       }
     }
 
-    // LIVE SUPABASE MODE: Queries public.soc_analyst_knowledge
-    if (repos.isLive) {
-      if (!isSupabaseConfigured()) {
-        throw new Error('[CopilotKnowledgeRetriever] Live Supabase repository mode active but credentials are not configured.');
+    // Query host-matched authorized alerts when a host was requested without an explicit alert ID
+    if (hostName && !alertId) {
+      try {
+        const alerts = await repos.alertRepo.getAlertsForUser(user);
+        const hostAlerts = alerts
+          .filter((a) => matchesRequestedHost(a.hostName, hostName, a.evidence?.hostFqdn))
+          .slice(0, 3);
+        for (const alert of hostAlerts) {
+          if (!effectiveTechniqueId) {
+            effectiveTechniqueId = validateTechniqueId(alert.mitreTechniqueId);
+          }
+          const citationId = `ALERT-${alert.id}`;
+          if (isValidCitationId(citationId)) {
+            records.push({
+              citationId,
+              sourceTable: 'alerts',
+              techniqueId: validateTechniqueId(alert.mitreTechniqueId),
+              title: alert.title?.trim() || 'Unavailable',
+              confidence: 'high',
+              details: {
+                severity: alert.severity || 'Unavailable',
+                status: alert.status || 'Unavailable',
+                targetHost: alert.hostName?.trim() || 'Unavailable',
+                technique: validateTechniqueId(alert.mitreTechniqueId) || 'Unavailable',
+                provenance: alert.provenance?.trim() || 'Not recorded',
+              },
+            });
+          }
+        }
+      } catch (hostErr) {
+        if (repos.isLive) {
+          throw hostErr;
+        }
       }
-      const client = getSupabaseClient();
+    }
+
+    // LIVE SUPABASE MODE: Queries public.soc_analyst_knowledge using request-scoped client
+    if (repos.isLive) {
+      const client = repos.supabaseClient;
+      if (!client) {
+        throw new Error(
+          '[CopilotKnowledgeRetriever] Live Supabase repository mode requires a request-scoped Supabase client.'
+        );
+      }
+
+      const validFilterTechId = validateTechniqueId(effectiveTechniqueId);
+      const searchTerms = validFilterTechId ? [] : sanitizePostgrestSearchTerms(query, 3);
+
+      // Fail closed on vague/invalid queries: do NOT return arbitrary first rows of the table
+      if (!validFilterTechId && searchTerms.length === 0) {
+        return records;
+      }
+
+      const fetchLimit = validFilterTechId ? limit : Math.min(limit * 4, 20);
       let dbQuery = client
         .from('soc_analyst_knowledge')
         .select(
           'techniques_id, techniques_name, techniques_tactics, detection_strategy_name, analytic_id, analytic_name, log_source_name, data_components_name'
         )
-        .limit(limit);
+        .order('techniques_id', { ascending: true })
+        .order('analytic_id', { ascending: true, nullsFirst: false })
+        .limit(fetchLimit);
 
-      if (techniqueId) {
-        dbQuery = dbQuery.ilike('techniques_id', `%${techniqueId}%`);
+      if (validFilterTechId) {
+        dbQuery = dbQuery.ilike('techniques_id', `%${validFilterTechId}%`);
       } else {
-        const firstWord = query.split(/\s+/)[0]?.trim();
-        if (firstWord && firstWord.length > 2) {
-          dbQuery = dbQuery.or(
-            `techniques_name.ilike.%${firstWord}%,techniques_tactics.ilike.%${firstWord}%,log_source_name.ilike.%${firstWord}%`
-          );
-        }
+        const orClauses = searchTerms.flatMap((term) => [
+          `techniques_name.ilike.%${term}%`,
+          `techniques_tactics.ilike.%${term}%`,
+          `detection_strategy_name.ilike.%${term}%`,
+          `analytic_name.ilike.%${term}%`,
+          `log_source_name.ilike.%${term}%`,
+          `data_components_name.ilike.%${term}%`,
+        ]);
+        dbQuery = dbQuery.or(orClauses.join(','));
       }
 
       const { data, error } = await dbQuery;
@@ -205,16 +452,46 @@ export class CopilotKnowledgeRetriever {
       }
 
       if (Array.isArray(data) && data.length > 0) {
-        for (let i = 0; i < data.length; i++) {
-          const row = data[i];
-          const techId = row.techniques_id || 'TXXXX';
-          const anaId = row.analytic_id ? `ANA-${row.analytic_id}` : `ROW-${i + 1}`;
+        const rankedRows = validFilterTechId
+          ? data
+          : rankKnowledgeRows(data, searchTerms, (row) => [
+              { text: row.techniques_name, weight: 5 },
+              { text: row.analytic_name, weight: 4 },
+              { text: row.detection_strategy_name, weight: 3 },
+              { text: row.log_source_name, weight: 2 },
+              { text: row.data_components_name, weight: 2 },
+              { text: row.techniques_tactics, weight: 1 },
+            ]);
+
+        for (const row of rankedRows) {
+          const validRowTech = validateTechniqueId(row.techniques_id);
+          if (!validRowTech) {
+            continue;
+          }
+
+          const hasRawAnalytic =
+            typeof row.analytic_id === 'string' && row.analytic_id.trim().length > 0;
+          const validAnalyticId = validateCitationSegment(row.analytic_id);
+          if (hasRawAnalytic && !validAnalyticId) {
+            continue;
+          }
+
+          const anaSegment = validAnalyticId
+            ? validAnalyticId.toUpperCase().startsWith('ANA-')
+              ? validAnalyticId
+              : `ANA-${validAnalyticId}`
+            : undefined;
+          const citationId = anaSegment ? `KNOW-${validRowTech}-${anaSegment}` : `KNOW-${validRowTech}`;
+          if (!isValidCitationId(citationId)) {
+            continue;
+          }
+
           records.push({
-            citationId: `KNOW-${techId}-${anaId}`,
+            citationId,
             sourceTable: 'soc_analyst_knowledge',
-            techniqueId: techId,
-            title: row.techniques_name || `Technique ${techId}`,
-            confidence: techniqueId ? 'high' : 'medium',
+            techniqueId: validRowTech,
+            title: row.techniques_name || `Technique ${validRowTech}`,
+            confidence: validFilterTechId ? 'high' : 'medium',
             details: {
               tactic: row.techniques_tactics,
               detectionStrategy: row.detection_strategy_name,
@@ -223,14 +500,18 @@ export class CopilotKnowledgeRetriever {
               dataComponent: row.data_components_name,
             },
           });
+
+          if (records.length >= limit + (alertId ? 1 : 0)) {
+            break;
+          }
         }
       }
       return records;
     }
 
     // LOCAL DEMO MODE: Queries Local Repository
-    if (techniqueId) {
-      const tech = await repos.mitreRepo.getTechniqueById(techniqueId);
+    if (effectiveTechniqueId) {
+      const tech = await repos.mitreRepo.getTechniqueById(effectiveTechniqueId);
       if (tech) {
         records.push({
           citationId: `KNOW-${tech.id}-REF`,
@@ -279,32 +560,46 @@ export class CopilotKnowledgeRetriever {
     techniqueId: string | undefined,
     query: string,
     alertId: string | undefined,
+    hostName: string | undefined,
     repos: RepositoryBundle,
     limit: number
   ): Promise<RetrievedKnowledgeRecord[]> {
     const records: RetrievedKnowledgeRecord[] = [];
+    let effectiveTechniqueId = techniqueId;
 
     // Query read-only alert if requested, with notes REDACTED
     if (alertId) {
       try {
         const alert = await repos.alertRepo.getAlertByIdForUser(user, alertId);
         if (alert) {
-          records.push({
-            citationId: `ALERT-${alert.id}`,
-            sourceTable: 'alerts',
-            techniqueId: alert.mitreTechniqueId,
-            title: alert.title,
-            confidence: 'high',
-            details: {
-              severity: alert.severity,
-              status: alert.status,
-              targetHost: alert.hostName,
-              technique: alert.mitreTechniqueId,
-              tactic: alert.mitreTacticId,
-              analystNotes: '[REDACTED: Private analyst notes restricted to SOC Analyst]',
-              evidence: typeof alert.evidence === 'object' ? JSON.stringify(alert.evidence) : alert.evidence,
-            },
-          });
+          if (!effectiveTechniqueId) {
+            effectiveTechniqueId = validateTechniqueId(alert.mitreTechniqueId);
+          }
+          const citationId = `ALERT-${alert.id}`;
+          if (isValidCitationId(citationId)) {
+            const hasEvidence =
+              alert.evidence &&
+              typeof alert.evidence === 'object' &&
+              Object.keys(alert.evidence).length > 0;
+            records.push({
+              citationId,
+              sourceTable: 'alerts',
+              techniqueId: validateTechniqueId(alert.mitreTechniqueId),
+              title: alert.title?.trim() || 'Unavailable',
+              confidence: 'high',
+              details: {
+                severity: alert.severity || 'Unavailable',
+                status: alert.status || 'Unavailable',
+                targetHost: alert.hostName?.trim() || 'Unavailable',
+                technique: validateTechniqueId(alert.mitreTechniqueId) || 'Unavailable',
+                tactic: alert.mitreTacticId?.trim() || 'Unavailable',
+                provenance: alert.provenance?.trim() || 'Not recorded',
+                analystNotes: '[REDACTED: Private analyst notes restricted to SOC Analyst]',
+                evidence: hasEvidence ? JSON.stringify(alert.evidence) : 'Unavailable',
+                deterministicTriageRules: evaluateDeterministicTriageSummary(alert),
+              },
+            });
+          }
         }
       } catch (alertErr) {
         if (repos.isLive) {
@@ -313,28 +608,81 @@ export class CopilotKnowledgeRetriever {
       }
     }
 
-    // LIVE SUPABASE MODE: Queries public.security_engineer_knowledge
-    if (repos.isLive) {
-      if (!isSupabaseConfigured()) {
-        throw new Error('[CopilotKnowledgeRetriever] Live Supabase repository mode active but credentials are not configured.');
+    // Query host-matched read-only alerts when a host was requested without an explicit alert ID (notes redacted)
+    if (hostName && !alertId) {
+      try {
+        const alerts = await repos.alertRepo.getAlertsForUser(user);
+        const hostAlerts = alerts
+          .filter((a) => matchesRequestedHost(a.hostName, hostName, a.evidence?.hostFqdn))
+          .slice(0, 3);
+        for (const alert of hostAlerts) {
+          if (!effectiveTechniqueId) {
+            effectiveTechniqueId = validateTechniqueId(alert.mitreTechniqueId);
+          }
+          const citationId = `ALERT-${alert.id}`;
+          if (isValidCitationId(citationId)) {
+            records.push({
+              citationId,
+              sourceTable: 'alerts',
+              techniqueId: validateTechniqueId(alert.mitreTechniqueId),
+              title: alert.title?.trim() || 'Unavailable',
+              confidence: 'high',
+              details: {
+                severity: alert.severity || 'Unavailable',
+                status: alert.status || 'Unavailable',
+                targetHost: alert.hostName?.trim() || 'Unavailable',
+                technique: validateTechniqueId(alert.mitreTechniqueId) || 'Unavailable',
+                provenance: alert.provenance?.trim() || 'Not recorded',
+                analystNotes: '[REDACTED: Private analyst notes restricted to SOC Analyst]',
+              },
+            });
+          }
+        }
+      } catch (hostErr) {
+        if (repos.isLive) {
+          throw hostErr;
+        }
       }
-      const client = getSupabaseClient();
+    }
+
+    // LIVE SUPABASE MODE: Queries public.security_engineer_knowledge using request-scoped client
+    if (repos.isLive) {
+      const client = repos.supabaseClient;
+      if (!client) {
+        throw new Error(
+          '[CopilotKnowledgeRetriever] Live Supabase repository mode requires a request-scoped Supabase client.'
+        );
+      }
+
+      const validFilterTechId = validateTechniqueId(effectiveTechniqueId);
+      const searchTerms = validFilterTechId ? [] : sanitizePostgrestSearchTerms(query, 3);
+
+      // Fail closed on vague/invalid queries: do NOT return arbitrary first rows of the table
+      if (!validFilterTechId && searchTerms.length === 0) {
+        return records;
+      }
+
+      const fetchLimit = validFilterTechId ? limit : Math.min(limit * 4, 20);
       let dbQuery = client
         .from('security_engineer_knowledge')
         .select(
           'technique_id, technique_name, technique_tactics, matched_platform_names, mitigation_id, mitigation_name, mitigation_description'
         )
-        .limit(limit);
+        .order('technique_id', { ascending: true })
+        .order('mitigation_id', { ascending: true, nullsFirst: false })
+        .limit(fetchLimit);
 
-      if (techniqueId) {
-        dbQuery = dbQuery.ilike('technique_id', `%${techniqueId}%`);
+      if (validFilterTechId) {
+        dbQuery = dbQuery.ilike('technique_id', `%${validFilterTechId}%`);
       } else {
-        const firstWord = query.split(/\s+/)[0]?.trim();
-        if (firstWord && firstWord.length > 2) {
-          dbQuery = dbQuery.or(
-            `technique_name.ilike.%${firstWord}%,mitigation_name.ilike.%${firstWord}%`
-          );
-        }
+        const orClauses = searchTerms.flatMap((term) => [
+          `technique_name.ilike.%${term}%`,
+          `mitigation_name.ilike.%${term}%`,
+          `mitigation_description.ilike.%${term}%`,
+          `technique_tactics.ilike.%${term}%`,
+          `matched_platform_names.ilike.%${term}%`,
+        ]);
+        dbQuery = dbQuery.or(orClauses.join(','));
       }
 
       const { data, error } = await dbQuery;
@@ -343,16 +691,40 @@ export class CopilotKnowledgeRetriever {
       }
 
       if (Array.isArray(data) && data.length > 0) {
-        for (let i = 0; i < data.length; i++) {
-          const row = data[i];
-          const techId = row.technique_id || 'TXXXX';
-          const mitId = row.mitigation_id || `M-${i + 1}`;
+        const rankedRows = validFilterTechId
+          ? data
+          : rankKnowledgeRows(data, searchTerms, (row) => [
+              { text: row.technique_name, weight: 5 },
+              { text: row.mitigation_name, weight: 4 },
+              { text: row.mitigation_description, weight: 2 },
+              { text: row.matched_platform_names, weight: 2 },
+              { text: row.technique_tactics, weight: 1 },
+            ]);
+
+        for (const row of rankedRows) {
+          const validRowTech = validateTechniqueId(row.technique_id);
+          if (!validRowTech) {
+            continue;
+          }
+
+          const hasRawMitId =
+            typeof row.mitigation_id === 'string' && row.mitigation_id.trim().length > 0;
+          const validMitId = validateCitationSegment(row.mitigation_id);
+          if (hasRawMitId && !validMitId) {
+            continue;
+          }
+
+          const citationId = validMitId ? `KNOW-${validRowTech}-${validMitId}` : `KNOW-${validRowTech}`;
+          if (!isValidCitationId(citationId)) {
+            continue;
+          }
+
           records.push({
-            citationId: `KNOW-${techId}-${mitId}`,
+            citationId,
             sourceTable: 'security_engineer_knowledge',
-            techniqueId: techId,
-            title: row.technique_name || `Technique ${techId}`,
-            confidence: techniqueId ? 'high' : 'medium',
+            techniqueId: validRowTech,
+            title: row.technique_name || `Technique ${validRowTech}`,
+            confidence: validFilterTechId ? 'high' : 'medium',
             details: {
               mitigationId: row.mitigation_id,
               mitigationName: row.mitigation_name,
@@ -361,14 +733,18 @@ export class CopilotKnowledgeRetriever {
               platforms: row.matched_platform_names,
             },
           });
+
+          if (records.length >= limit + (alertId ? 1 : 0)) {
+            break;
+          }
         }
       }
       return records;
     }
 
     // LOCAL DEMO MODE: Queries Local Repository
-    if (techniqueId) {
-      const tech = await repos.mitreRepo.getTechniqueById(techniqueId);
+    if (effectiveTechniqueId) {
+      const tech = await repos.mitreRepo.getTechniqueById(effectiveTechniqueId);
       if (tech) {
         let mitigationDetails = 'None documented.';
         if (tech.mitigationIds.length > 0) {
@@ -401,10 +777,10 @@ export class CopilotKnowledgeRetriever {
 
   /**
    * IT Operations Knowledge Store:
-   * - Scoped strictly to assigned incident tasks and their associated alerts.
-   * - In Live Supabase mode: Queries public.it_operations_knowledge.
-   * - In Local Demo mode: Queries local mitreRepo and auditRepo tasks.
-   * Private analyst notes are strictly REDACTED in all modes.
+   * - Assigned incident tasks & linked alerts remain strictly scoped by assigned_role and associated_alert_id.
+   * - Role-wide IT Operations reference mitigation knowledge is retrieved from public.it_operations_knowledge
+   *   and explicitly labeled as general reference guidance rather than an individually assigned task.
+   * - Private analyst notes are strictly REDACTED in all modes.
    */
   private static async retrieveItOperationsKnowledge(
     user: UserProfile,
@@ -412,6 +788,7 @@ export class CopilotKnowledgeRetriever {
     query: string,
     taskId: string | undefined,
     alertId: string | undefined,
+    hostName: string | undefined,
     repos: RepositoryBundle,
     limit: number
   ): Promise<RetrievedKnowledgeRecord[]> {
@@ -419,24 +796,30 @@ export class CopilotKnowledgeRetriever {
 
     // Query assigned tasks for user
     const assignedTasks = await repos.auditRepo.getIncidentTasksForUser(user);
+    const normalizedTaskId = taskId?.trim().toUpperCase();
+    const matchedTask = normalizedTaskId
+      ? assignedTasks.find((t) => t.id.trim().toUpperCase() === normalizedTaskId)
+      : undefined;
 
     if (taskId) {
-      const task = assignedTasks.find((t) => t.id === taskId);
-      if (task) {
-        records.push({
-          citationId: `TASK-${task.id}`,
-          sourceTable: 'incident_tasks',
-          title: task.title,
-          confidence: 'high',
-          details: {
-            status: task.status,
-            priority: task.priority,
-            targetAsset: task.targetAsset,
-            suggestedAction: task.suggestedActionType || 'None',
-            associatedAlert: task.associatedAlertId || 'None',
-            completionNotes: task.completionNotes || 'None',
-          },
-        });
+      if (matchedTask) {
+        const citationId = `TASK-${matchedTask.id}`;
+        if (isValidCitationId(citationId)) {
+          records.push({
+            citationId,
+            sourceTable: 'incident_tasks',
+            title: matchedTask.title?.trim() || 'Unavailable',
+            confidence: 'high',
+            details: {
+              status: matchedTask.status || 'Unavailable',
+              priority: matchedTask.priority || 'Unavailable',
+              targetAsset: matchedTask.targetAsset?.trim() || 'Unavailable',
+              suggestedAction: matchedTask.suggestedActionType || 'None',
+              associatedAlert: matchedTask.associatedAlertId || 'None',
+              completionNotes: matchedTask.completionNotes || 'None',
+            },
+          });
+        }
       } else {
         throw new AccessDeniedError(
           `Access Denied: Task "${taskId}" is not assigned to IT Operations or does not exist.`,
@@ -446,10 +829,49 @@ export class CopilotKnowledgeRetriever {
       }
     }
 
-    // Query linked alert if requested (must be associated with an assigned task)
-    if (alertId) {
-      const isLinkedToAssignedTask = assignedTasks.some((t) => t.associatedAlertId === alertId);
-      if (!isLinkedToAssignedTask) {
+    const assignedAlertIds = assignedTasks
+      .map((t) => t.associatedAlertId?.trim())
+      .filter((id): id is string => Boolean(id));
+    const normalizedAssignedAlertIds = new Set(assignedAlertIds.map((id) => id.toUpperCase()));
+
+    // Host-scoped IT Operations tasks (strictly within assignedTasks)
+    let hostMatchedAlertId: string | undefined;
+    if (hostName && !taskId) {
+      const hostTasks = assignedTasks
+        .filter((t) => matchesRequestedHost(t.targetAsset, hostName))
+        .slice(0, 2);
+      for (const ht of hostTasks) {
+        const citationId = `TASK-${ht.id}`;
+        if (isValidCitationId(citationId)) {
+          records.push({
+            citationId,
+            sourceTable: 'incident_tasks',
+            title: ht.title?.trim() || 'Unavailable',
+            confidence: 'high',
+            details: {
+              status: ht.status || 'Unavailable',
+              priority: ht.priority || 'Unavailable',
+              targetAsset: ht.targetAsset?.trim() || 'Unavailable',
+              suggestedAction: ht.suggestedActionType || 'None',
+              associatedAlert: ht.associatedAlertId || 'None',
+            },
+          });
+        }
+        if (!hostMatchedAlertId && ht.associatedAlertId) {
+          hostMatchedAlertId = ht.associatedAlertId.trim();
+        }
+      }
+    }
+
+    const effectiveAlertId =
+      alertId?.trim() || matchedTask?.associatedAlertId?.trim() || hostMatchedAlertId;
+    let effectiveTechniqueId = techniqueId;
+
+    // Query linked alert if requested or associated with the assigned task (notes always redacted)
+    if (effectiveAlertId) {
+      const normalizedEffectiveAlertId = effectiveAlertId.toUpperCase();
+      const isLinkedToAssignedTask = normalizedAssignedAlertIds.has(normalizedEffectiveAlertId);
+      if (alertId && !isLinkedToAssignedTask) {
         throw new AccessDeniedError(
           `Access Denied: IT Operations can only query alerts associated with assigned remediation tasks. Alert "${alertId}" is not assigned.`,
           'alert:read_scoped_only',
@@ -457,48 +879,100 @@ export class CopilotKnowledgeRetriever {
         );
       }
 
-      const alert = await repos.alertRepo.getAlertByIdForUser(user, alertId);
-      if (alert) {
-        records.push({
-          citationId: `ALERT-${alert.id}`,
-          sourceTable: 'alerts',
-          techniqueId: alert.mitreTechniqueId,
-          title: alert.title,
-          confidence: 'high',
-          details: {
-            severity: alert.severity,
-            status: alert.status,
-            targetHost: alert.hostName,
-            technique: alert.mitreTechniqueId,
-            analystNotes: '[REDACTED: Private analyst notes restricted to SOC Analyst]',
-            evidence: typeof alert.evidence === 'object' ? JSON.stringify(alert.evidence) : alert.evidence,
-          },
-        });
+      if (isLinkedToAssignedTask) {
+        try {
+          const matchedExactAlertId =
+            assignedAlertIds.find((id) => id.toUpperCase() === normalizedEffectiveAlertId) ||
+            effectiveAlertId;
+          const assignedAlertIdsForRepo = Array.from(
+            new Set([...assignedAlertIds, ...assignedAlertIds.map((id) => id.toUpperCase())])
+          );
+          let alert = await repos.alertRepo.getAlertByIdForUser(
+            user,
+            normalizedEffectiveAlertId,
+            assignedAlertIdsForRepo
+          );
+          if (!alert && matchedExactAlertId !== normalizedEffectiveAlertId) {
+            alert = await repos.alertRepo.getAlertByIdForUser(
+              user,
+              matchedExactAlertId,
+              assignedAlertIdsForRepo
+            );
+          }
+          if (alert) {
+            if (!effectiveTechniqueId) {
+              effectiveTechniqueId = validateTechniqueId(alert.mitreTechniqueId);
+            }
+            const citationId = `ALERT-${alert.id}`;
+            if (isValidCitationId(citationId)) {
+              const hasEvidence =
+                alert.evidence &&
+                typeof alert.evidence === 'object' &&
+                Object.keys(alert.evidence).length > 0;
+              records.push({
+                citationId,
+                sourceTable: 'alerts',
+                techniqueId: validateTechniqueId(alert.mitreTechniqueId),
+                title: alert.title?.trim() || 'Unavailable',
+                confidence: 'high',
+                details: {
+                  severity: alert.severity || 'Unavailable',
+                  status: alert.status || 'Unavailable',
+                  targetHost: alert.hostName?.trim() || 'Unavailable',
+                  technique: validateTechniqueId(alert.mitreTechniqueId) || 'Unavailable',
+                  analystNotes: '[REDACTED: Private analyst notes restricted to SOC Analyst]',
+                  evidence: hasEvidence ? JSON.stringify(alert.evidence) : 'Unavailable',
+                  deterministicTriageRules: evaluateDeterministicTriageSummary(alert),
+                },
+              });
+            }
+          }
+        } catch (alertErr) {
+          if (alertErr instanceof AccessDeniedError || (repos.isLive && alertId)) {
+            throw alertErr;
+          }
+        }
       }
     }
 
-    // LIVE SUPABASE MODE: Queries public.it_operations_knowledge
+    // LIVE SUPABASE MODE: Queries public.it_operations_knowledge using request-scoped client
     if (repos.isLive) {
-      if (!isSupabaseConfigured()) {
-        throw new Error('[CopilotKnowledgeRetriever] Live Supabase repository mode active but credentials are not configured.');
+      const client = repos.supabaseClient;
+      if (!client) {
+        throw new Error(
+          '[CopilotKnowledgeRetriever] Live Supabase repository mode requires a request-scoped Supabase client.'
+        );
       }
-      const client = getSupabaseClient();
+
+      const validFilterTechId = validateTechniqueId(effectiveTechniqueId);
+      const searchTerms = validFilterTechId ? [] : sanitizePostgrestSearchTerms(query, 3);
+
+      // Fail closed on vague/invalid queries: do NOT return arbitrary first rows of the table
+      if (!validFilterTechId && searchTerms.length === 0) {
+        return records;
+      }
+
+      const fetchLimit = validFilterTechId ? limit : Math.min(limit * 4, 20);
       let dbQuery = client
         .from('it_operations_knowledge')
         .select(
           'technique_id, technique_name, tactic_name, platform_name, mitigation_id, mitigation_name, mitigation_description'
         )
-        .limit(limit);
+        .order('technique_id', { ascending: true })
+        .order('mitigation_id', { ascending: true, nullsFirst: false })
+        .limit(fetchLimit);
 
-      if (techniqueId) {
-        dbQuery = dbQuery.ilike('technique_id', `%${techniqueId}%`);
+      if (validFilterTechId) {
+        dbQuery = dbQuery.ilike('technique_id', `%${validFilterTechId}%`);
       } else {
-        const firstWord = query.split(/\s+/)[0]?.trim();
-        if (firstWord && firstWord.length > 2) {
-          dbQuery = dbQuery.or(
-            `technique_name.ilike.%${firstWord}%,platform_name.ilike.%${firstWord}%,mitigation_name.ilike.%${firstWord}%`
-          );
-        }
+        const orClauses = searchTerms.flatMap((term) => [
+          `technique_name.ilike.%${term}%`,
+          `platform_name.ilike.%${term}%`,
+          `mitigation_name.ilike.%${term}%`,
+          `mitigation_description.ilike.%${term}%`,
+          `tactic_name.ilike.%${term}%`,
+        ]);
+        dbQuery = dbQuery.or(orClauses.join(','));
       }
 
       const { data, error } = await dbQuery;
@@ -507,17 +981,43 @@ export class CopilotKnowledgeRetriever {
       }
 
       if (Array.isArray(data) && data.length > 0) {
-        for (let i = 0; i < data.length; i++) {
-          const row = data[i];
-          const techId = row.technique_id || 'TXXXX';
-          const mitId = row.mitigation_id || `M-${i + 1}`;
+        const rankedRows = validFilterTechId
+          ? data
+          : rankKnowledgeRows(data, searchTerms, (row) => [
+              { text: row.technique_name, weight: 5 },
+              { text: row.mitigation_name, weight: 4 },
+              { text: row.mitigation_description, weight: 2 },
+              { text: row.platform_name, weight: 2 },
+              { text: row.tactic_name, weight: 1 },
+            ]);
+
+        for (const row of rankedRows) {
+          const validRowTech = validateTechniqueId(row.technique_id);
+          if (!validRowTech) {
+            continue;
+          }
+
+          const hasRawMitId =
+            typeof row.mitigation_id === 'string' && row.mitigation_id.trim().length > 0;
+          const validMitId = validateCitationSegment(row.mitigation_id);
+          if (hasRawMitId && !validMitId) {
+            continue;
+          }
+
+          const citationId = validMitId ? `KNOW-${validRowTech}-${validMitId}` : `KNOW-${validRowTech}`;
+          if (!isValidCitationId(citationId)) {
+            continue;
+          }
+
           records.push({
-            citationId: `KNOW-${techId}-${mitId}`,
+            citationId,
             sourceTable: 'it_operations_knowledge',
-            techniqueId: techId,
-            title: row.technique_name || `Technique ${techId}`,
-            confidence: techniqueId ? 'high' : 'medium',
+            techniqueId: validRowTech,
+            title: row.technique_name || `Technique ${validRowTech}`,
+            confidence: validFilterTechId ? 'high' : 'medium',
             details: {
+              scope:
+                'Role-wide IT Operations mitigation reference guidance (distinct from individually assigned incident tasks)',
               mitigationId: row.mitigation_id,
               mitigationName: row.mitigation_name,
               mitigationDescription: row.mitigation_description,
@@ -525,14 +1025,18 @@ export class CopilotKnowledgeRetriever {
               tactic: row.tactic_name,
             },
           });
+
+          if (records.length >= limit + (taskId ? 1 : 0) + (effectiveAlertId ? 1 : 0)) {
+            break;
+          }
         }
       }
       return records;
     }
 
     // LOCAL DEMO MODE: Queries Local Repository
-    if (techniqueId) {
-      const tech = await repos.mitreRepo.getTechniqueById(techniqueId);
+    if (effectiveTechniqueId) {
+      const tech = await repos.mitreRepo.getTechniqueById(effectiveTechniqueId);
       if (tech) {
         let mitText = 'None documented.';
         if (tech.mitigationIds.length > 0) {
@@ -551,6 +1055,8 @@ export class CopilotKnowledgeRetriever {
           title: tech.name,
           confidence: 'high',
           details: {
+            scope:
+              'Role-wide IT Operations mitigation reference guidance (distinct from individually assigned incident tasks)',
             tactics: tech.tactics.join(', '),
             platforms: 'Windows, Linux, macOS',
             recommendedMitigations: mitText,
@@ -576,41 +1082,57 @@ export class CopilotKnowledgeRetriever {
       .filter((l) => l.actionType === 'lock_account' || l.actionType === 'unlock_account' || l.systemNote)
       .slice(0, limit);
 
-    return governanceLogs.map((log) => ({
-      citationId: `AUDIT-${log.id}`,
-      sourceTable: 'incident_tasks',
-      title: `Governance Event: ${log.actionType}`,
-      confidence: 'high',
-      details: {
-        timestamp: log.timestamp,
-        targetResource: log.targetResource,
-        actor: log.actorName,
-        justification: log.justification,
-        systemNote: log.systemNote,
-      },
-    }));
+    return governanceLogs
+      .map((log) => ({
+        citationId: `AUDIT-${log.id}`,
+        sourceTable: 'audit_logs' as const,
+        title: `Governance Event: ${log.actionType}`,
+        confidence: 'high' as const,
+        details: {
+          timestamp: log.timestamp,
+          targetResource: maskEmailAddresses(log.targetResource || ''),
+          actor: maskEmailAddresses(log.actorName || ''),
+          justification: maskEmailAddresses(log.justification || ''),
+          systemNote: maskEmailAddresses(log.systemNote || ''),
+        },
+      }))
+      .filter((r) => isValidCitationId(r.citationId));
   }
 
   /**
    * Formats retrieved knowledge records into structured XML blocks for prompt inclusion.
-   * All field values are sanitized to prevent prompt boundary breaking.
+   * Validates citation/technique IDs and sanitizes every field name and value to prevent prompt boundary breaking.
    */
   public static formatRetrievedKnowledgeForPrompt(records: RetrievedKnowledgeRecord[]): string {
-    if (!records || records.length === 0) {
+    const validRecords = (records || []).filter((r) => isValidCitationId(r?.citationId));
+    if (validRecords.length === 0) {
       return 'No matching knowledge base records or telemetry found for this query in the authorized knowledge base.';
     }
 
-    return records
+    return validRecords
       .map((r, index) => {
-        const detailsLines = Object.entries(r.details)
-          .map(([key, val]) => `  ${key}: ${sanitizeUntrustedContent(String(val ?? 'None'))}`)
+        const validTech = validateTechniqueId(r.techniqueId);
+        const detailsLines = Object.entries(r.details || {})
+          .map(
+            ([key, val]) =>
+              `  ${sanitizeUntrustedContent(key)}: ${sanitizeUntrustedContent(String(val ?? 'Unavailable'))}`
+          )
           .join('\n');
 
+        const isLiveOperational =
+          r.sourceTable === 'alerts' ||
+          r.sourceTable === 'incident_tasks' ||
+          r.sourceTable === 'audit_logs';
+        const evidenceCategory = isLiveOperational
+          ? 'LIVE OPERATIONAL EVIDENCE'
+          : 'KNOWLEDGE BASE (RAG) EVIDENCE';
+
         return [
-          `[Record ${index + 1}] Citation ID: [${r.citationId}]`,
-          `Source Table: ${r.sourceTable}`,
+          `[Record ${index + 1}] Citation ID: [${sanitizeUntrustedContent(r.citationId)}]`,
+          `Evidence Category: ${evidenceCategory}`,
+          `Source Table: ${sanitizeUntrustedContent(r.sourceTable)}`,
           `Title: ${sanitizeUntrustedContent(r.title)}`,
-          r.techniqueId ? `Technique ID: ${r.techniqueId}` : null,
+          validTech ? `Technique ID: ${validTech}` : null,
           `Details:\n${detailsLines}`,
         ]
           .filter(Boolean)

@@ -10,6 +10,7 @@
  */
 
 import React from 'react';
+import { cleanCopilotMarkdown } from '../../server/ai/copilotResponseFormatter';
 
 interface CopilotMarkdownProps {
   content: string;
@@ -19,7 +20,7 @@ interface CopilotMarkdownProps {
 export const CopilotMarkdown: React.FC<CopilotMarkdownProps> = ({ content, className = '' }) => {
   if (!content) return null;
 
-  const lines = content.split('\n');
+  const lines = cleanCopilotMarkdown(content).split('\n');
   const elements: React.ReactNode[] = [];
   let inCodeBlock = false;
   let codeBlockLanguage = '';
@@ -171,10 +172,11 @@ function renderFormattedSpans(text: string): React.ReactNode[] {
 
   // Match:
   // 1. Inline code: `code`
-  // 2. Bracketed citations: [KNOW-...] or [ALERT-...] or [TASK-...]
+  // 2. Single bracketed citations: [KNOW-...], [ALERT-...], [TASK-...], [AUDIT-...], or [source.pdf (p. N)] (never concatenated)
   // 3. Bold: **text**
   // 4. Italic: *text*
-  const pattern = /(`[^`]+`|\[(?:KNOW|ALERT|TASK|AUDIT)-[^\]]+\]|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const pattern =
+    /(`[^`]+`|\[(?:KNOW|ALERT|TASK|AUDIT)-[A-Za-z0-9._-]+\]|\[[^\[\],;]+\.pdf(?:\s*\(p\.\s*[A-Za-z0-9-]+\))?\]|\*\*[^*]+\*\*|\*[^*]+\*)/gi;
   const parts = text.split(pattern);
 
   return parts.map((part, idx) => {
@@ -192,13 +194,21 @@ function renderFormattedSpans(text: string): React.ReactNode[] {
       );
     }
 
-    // Citation badge (RAG Evidence)
-    if (part.startsWith('[') && part.endsWith(']') && /\[(?:KNOW|ALERT|TASK|AUDIT)-/.test(part)) {
+    // Citation badge (distinct Live Operational Evidence vs Knowledge Base RAG Evidence styling)
+    if (
+      /^\[(?:KNOW|ALERT|TASK|AUDIT)-[A-Za-z0-9._-]+\]$/.test(part) ||
+      /^\[[^\[\],;]+\.pdf(?:\s*\(p\.\s*[A-Za-z0-9-]+\))?\]$/i.test(part)
+    ) {
+      const isLiveRecord = /^\[(?:ALERT|TASK|AUDIT)-/.test(part);
       return (
         <span
           key={idx}
-          className="mx-0.5 inline-flex items-center rounded border border-cyan-800 bg-cyan-950/80 px-1.5 py-0.2 text-[10px] font-mono font-medium text-cyan-300"
-          title={`Evidence Citation: ${part.slice(1, -1)}`}
+          className={
+            isLiveRecord
+              ? 'mx-0.5 inline-flex items-center rounded border border-emerald-700/80 bg-emerald-950/70 px-1.5 py-0.2 text-[10px] font-mono font-medium text-emerald-300'
+              : 'mx-0.5 inline-flex items-center rounded border border-cyan-800 bg-cyan-950/80 px-1.5 py-0.2 text-[10px] font-mono font-medium text-cyan-300'
+          }
+          title={`${isLiveRecord ? 'Live Operational Evidence' : 'Knowledge Base (RAG) Evidence'}: ${part.slice(1, -1)}`}
         >
           {part}
         </span>

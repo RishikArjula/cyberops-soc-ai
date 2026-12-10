@@ -19,12 +19,21 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { UserProfile, UserRole } from '../../types/auth';
-import { isSupabaseConfigured } from '../../lib/supabaseClient';
+import {
+  createRequestScopedSupabaseClient,
+  isSupabaseConfigured,
+  isSupabaseKeyCompatibleWithUrl,
+  RequestScopedSupabaseOptions,
+  resolveSupabaseKey,
+  resolveSupabaseKeyForUrl,
+} from '../../lib/supabaseClient';
 
 export interface AuthenticatedRequest extends Request {
   user?: UserProfile;
+  accessToken?: string;
+  supabaseClient?: SupabaseClient;
 }
 
 export type TokenVerifier = (token: string) => Promise<UserProfile | null>;
@@ -159,17 +168,92 @@ export function resolveCopilotSupabaseUrl(
   };
 }
 
+export function resolveCopilotPublicClientKey(
+  env: Record<string, string | undefined> = process.env,
+  targetUrl?: string
+): string | undefined {
+  const url = targetUrl ?? (() => {
+    const res = resolveCopilotSupabaseUrl(env);
+    return res.ok ? res.url : undefined;
+  })();
+
+  const filterCompatible = (candidate?: string): string | undefined => {
+    const clean = candidate?.trim();
+    if (!clean) return undefined;
+    if (url && !isSupabaseKeyCompatibleWithUrl(url, clean)) {
+      return undefined;
+    }
+    return clean;
+  };
+
+  const anonKey =
+    filterCompatible(env.VITE_SUPABASE_ANON_KEY) ||
+    filterCompatible(env.SUPABASE_ANON_KEY);
+  const publishableKey =
+    filterCompatible(env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+    filterCompatible(env.SUPABASE_PUBLISHABLE_KEY);
+
+  return resolveSupabaseKeyForUrl(url, anonKey, publishableKey);
+}
+
 export function isSupabaseAuthConfigured(): boolean {
   const urlResolution = resolveCopilotSupabaseUrl(process.env);
   if (!urlResolution.ok || !urlResolution.url) {
     return false;
   }
 
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const clientKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-  const supabaseKey = (serviceRoleKey && serviceRoleKey.trim() !== '') ? serviceRoleKey : clientKey;
+  const rawServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceRoleKey =
+    rawServiceRoleKey && isSupabaseKeyCompatibleWithUrl(urlResolution.url, rawServiceRoleKey)
+      ? rawServiceRoleKey
+      : undefined;
+  const clientKey = resolveCopilotPublicClientKey(process.env, urlResolution.url);
+  const supabaseKey = serviceRoleKey || clientKey;
 
   return Boolean(supabaseKey && isSupabaseConfigured(urlResolution.url, supabaseKey));
+}
+
+/**
+ * Creates a request-scoped Supabase client using the resolved staging/live Supabase URL
+ * and strictly the PUBLIC publishable/anon key, bound to the verified caller JWT.
+ *
+ * Never uses SUPABASE_SERVICE_ROLE_KEY for operational data or knowledge retrieval.
+ */
+export function createCopilotRequestScopedClient(
+  accessToken: string,
+  options: RequestScopedSupabaseOptions = {}
+): SupabaseClient {
+  let targetUrl = options.url?.trim();
+  if (!targetUrl) {
+    const urlResolution = resolveCopilotSupabaseUrl(process.env);
+    if (!urlResolution.ok || !urlResolution.url) {
+      throw new Error(urlResolution.error || 'Supabase URL configuration is invalid or missing.');
+    }
+    targetUrl = urlResolution.url;
+  }
+
+  const publicKey =
+    options.key?.trim() ||
+    resolveSupabaseKeyForUrl(
+      targetUrl,
+      options.anonKey ??
+        resolveSupabaseKeyForUrl(targetUrl, process.env.VITE_SUPABASE_ANON_KEY, undefined) ??
+        resolveSupabaseKeyForUrl(targetUrl, process.env.SUPABASE_ANON_KEY, undefined),
+      options.publishableKey ??
+        resolveSupabaseKey(process.env.VITE_SUPABASE_PUBLISHABLE_KEY, process.env.SUPABASE_PUBLISHABLE_KEY)
+    );
+
+  if (!publicKey) {
+    throw new Error(
+      'Public Supabase client key (VITE_SUPABASE_ANON_KEY or VITE_SUPABASE_PUBLISHABLE_KEY) is required for request-scoped Copilot data access.'
+    );
+  }
+
+  return createRequestScopedSupabaseClient(accessToken, {
+    ...options,
+    url: targetUrl,
+    key: publicKey,
+  });
 }
 
 /**
@@ -184,10 +268,14 @@ export function isSupabaseAuthConfigured(): boolean {
 export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependencies): TokenVerifier {
   const urlResolution = resolveCopilotSupabaseUrl(process.env);
   const supabaseUrl = urlResolution.ok ? urlResolution.url : undefined;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const rawServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
+  const serviceRoleKey =
+    rawServiceRoleKey && (!supabaseUrl || isSupabaseKeyCompatibleWithUrl(supabaseUrl, rawServiceRoleKey))
+      ? rawServiceRoleKey
+      : undefined;
+  const anonKey = resolveCopilotPublicClientKey(process.env, supabaseUrl);
   const supabaseKey = serviceRoleKey || anonKey;
-  const hasServiceRoleKey = Boolean(serviceRoleKey && serviceRoleKey.trim() !== '');
+  const hasServiceRoleKey = Boolean(serviceRoleKey);
 
   if (!deps && !isSupabaseAuthConfigured()) {
     return async () => null;
@@ -362,8 +450,14 @@ export function authenticateCopilotRequest(customVerifier?: TokenVerifier) {
         return;
       }
 
-      // Attach verified profile to request
+      // Attach verified profile and preserved JWT (plus request-scoped Supabase client in live mode)
       req.user = user;
+      req.accessToken = token;
+
+      if (!customVerifier) {
+        req.supabaseClient = createCopilotRequestScopedClient(token);
+      }
+
       next();
     } catch {
       res.status(500).json({

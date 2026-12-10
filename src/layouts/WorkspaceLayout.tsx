@@ -6,6 +6,7 @@ import { StorageNoticeBanner } from '../components/common/StorageNoticeBanner';
 import { DevRoleSimulator } from '../components/layout/DevRoleSimulator';
 import { CopilotTriggerButton } from '../components/copilot/CopilotTriggerButton';
 import { CopilotDrawer } from '../components/copilot/CopilotDrawer';
+import { ChangePasswordModal } from '../components/common/ChangePasswordModal';
 import { CopilotContextType } from '../server/ai/types';
 
 interface WorkspaceLayoutProps {
@@ -32,6 +33,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
   children,
 }) => {
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
@@ -46,6 +48,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
       case 'tasks':
         return 'remediation_task';
       case 'admin':
+      case 'platform_intelligence':
         return 'platform_health';
       default:
         return 'general_soc';
@@ -87,6 +90,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
         criticalCount={criticalCount}
         onExitToPublic={onExitToPublic}
         onNavigateToProfile={() => handleViewChange('profile')}
+        onOpenChangePassword={() => setIsChangePasswordOpen(true)}
         onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
 
@@ -128,6 +132,13 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
         onClose={() => setIsCopilotOpen(false)}
         defaultContextType={defaultContextType}
         defaultEntityId={selectedAlertId}
+      />
+
+      {/* Dedicated Logged-In Change Password Modal */}
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        onNavigateToProfile={() => handleViewChange('profile')}
       />
     </div>
   );

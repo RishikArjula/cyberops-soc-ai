@@ -1,4 +1,4 @@
-# KRYPTION — AI SOC Alert Triage and Incident Response Platform
+# KRYPTRION — AI SOC Alert Triage and Incident Response Platform
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Runtime: Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-green.svg)](https://nodejs.org/)
@@ -47,9 +47,9 @@
 
 ## 1. Project Title and Overview
 
-**KRYPTION** is a full-stack, enterprise-grade AI Security Operations Center (SOC) Alert Triage, Incident Response, and Collaborative Defense Platform. Engineered with zero-trust architectural principles, KRYPTION bridges the operational divide between SOC Analysts, Detection Engineers, IT Operations Personnel, and Platform Administrators.
+**KRYPTRION** is a full-stack, enterprise-grade AI Security Operations Center (SOC) Alert Triage, Incident Response, and Collaborative Defense Platform. Engineered with zero-trust architectural principles, KRYPTRION bridges the operational divide between SOC Analysts, Detection Engineers, IT Operations Personnel, and Platform Administrators.
 
-The platform provides deterministic threat triage, synthetic attack event simulation mapped to MITRE ATT&CK v14.1, bidirectional engineering feedback loops, endpoint host containment, cryptographic Row-Level Security (RLS), tamper-evident Write-Once-Read-Many (WORM) audit trails, and a server-side AI Security Copilot powered by the official `@google/genai` TypeScript SDK.
+The platform provides deterministic threat triage, synthetic attack event simulation mapped to MITRE ATT&CK v14.1, bidirectional engineering feedback loops, endpoint host containment, cryptographic Row-Level Security (RLS), tamper-evident Write-Once-Read-Many (WORM) audit trails, and a server-side Hybrid AI Security Copilot combining operational Supabase + Google Gemini analysis (`@google/genai`) with an external Render-hosted Python RAG knowledge service.
 
 ---
 
@@ -106,9 +106,10 @@ Modern enterprise Security Operations Centers face four structural vulnerabiliti
 - **Aggregate Reference Dataset RPC:** High-performance PostgreSQL RPC (`get_reference_datasets_summary()`) calculating 31 platform and knowledge metrics across reference datasets without exposing raw rows.
 - **One-Time Bootstrap CLI:** Standalone utility (`scripts/bootstrapAdmin.ts`) sealed by an exclusive single-row database lock (`platform_bootstrap_state`).
 
-### E. AI Security Copilot
+### E. Hybrid AI Security Copilot
 - **Dedicated Floating Trigger & Drawer:** Accessible across all workspaces without cluttering sidebar navigation.
-- **Role-Tailored Prompts:** Context-aware prompts tailored for alert triage, MITRE analysis, task remediation, and platform governance.
+- **Hybrid Routing Architecture:** Routes unambiguous general cybersecurity knowledge questions to the separate Render Python RAG service (with PDF source/page citations) and routes operational, host, alert, task, MITRE, and governance queries through Express, request-scoped Supabase RLS context assembly, and Google Gemini.
+- **Role-Tailored Prompts & Grounded Evidence:** Context-aware prompts tailored for all four approved roles, separating Live Operational Evidence from Knowledge Base RAG Evidence.
 - **Advisory Badges & Disclaimers:** Every AI turn is labeled `AI ADVISORY — VERIFY BEFORE ACTION` to enforce human-in-the-loop validation.
 
 ### F. Modern Enterprise Workspace Shell & Navigation
@@ -121,7 +122,7 @@ Modern enterprise Security Operations Centers face four structural vulnerabiliti
 - **Streamlined Profile & Public Navigation:** Modern z-50 profile dropdown with user role badge, dedicated "Visit Public Website" link (without signing out), and non-disruptive Dev Role Simulator.
 
 ### G. Public Enterprise CyberOps Portal & Responsive Navigation (Phases 2A & 2B)
-- **Standardized KRYPTION Identity:** Unified, professional platform name across all public pages, headers, footers, and modal dialogues.
+- **Standardized KRYPTRION Identity:** Unified, professional platform name across all public pages, headers, footers, and modal dialogues.
 - **Persistent Fixed Header & Scrolling Transition:** Header reliably pinned at `fixed top-0 left-0 right-0 w-full z-50` with an exact 64px (`h-16`) layout flow spacer preventing content overlap and layout jumps across all public routes. Seamless scroll listener transitions background from subtle translucency to elevated contrast after 12px scroll depth.
 - **Modern Overflow Clipping Architecture:** Layout and global styles utilize modern `overflow-x: clip` rather than `overflow-x: hidden`, eliminating fragile scroll-container issues while keeping horizontal viewports perfectly contained.
 - **Constrained Responsive Mobile Drawer:** Viewport-bounded mobile menu (`max-h-[calc(100vh-4rem)]`) with independent vertical scrolling, outside-tap backdrop dismissal, Escape key handling, and touch-accessible controls ($\ge 44\text{px}$) preventing CTA occlusion on compact mobile and landscape screens.
@@ -144,68 +145,78 @@ Modern enterprise Security Operations Centers face four structural vulnerabiliti
 | **Frontend Framework** | React 19.0.1, TypeScript 7.0.2 | Reactive UI components, state management, and strict type safety |
 | **Styling & Design** | Tailwind CSS v4.3.3, Lucide React, Motion 12.23 | Dark/Light enterprise SOC styling, visual telemetry, and smooth transitions |
 | **Build & Tooling** | Vite 8.3.4, `@vitejs/plugin-react`, `@tailwindcss/vite` | Lightning-fast ESM builds and development bundling |
-| **Backend Runtime** | Node.js 22+, Express 4.21.2, TSX 4.21.0 | Server-side API endpoints, auth middleware, and Vite integration |
-| **Package Management** | Bun 1.4.4 (`bun.lock`) / npm | High-speed dependency resolution and build execution |
+| **Backend Runtime** | Node.js 22+, Express 4.22, TSX 4.21.0 | Server-side API endpoints, auth middleware, Hybrid Copilot routing, and Vite integration |
+| **Package Management** | Bun 1.4.5 (`bun.lock`) / npm | High-speed dependency resolution and build execution |
 | **Database & Auth** | Supabase PostgreSQL, `@supabase/supabase-js` 2.118 | Relational data persistence, Row-Level Security, and session management |
-| **AI Integration** | Google GenAI SDK (`@google/genai` 2.4.0) | Official TypeScript SDK for server-side Gemini threat analysis |
+| **AI & Hybrid RAG** | Google GenAI SDK (`@google/genai` 2.x) + External Render Python RAG Service (`POST /api/v1/chat`) | Server-side Gemini operational advisory + separate FastAPI/LangChain RAG knowledge retrieval |
 
 ---
 
 ## 6. System Architecture
 
 ```
-                                +-----------------------------------+
-                                |     Browser Client (React 19)     |
-                                |  SOC Analyst / Engineer / IT Ops  |
-                                +-----------------+-----------------+
+                                +------------------------------------+
+                                |     Browser Client (React 19)      |
+                                | SOC / SecEng / IT Ops / SuperAdmin |
+                                +-----------------+------------------+
                                                   |
-                         HTTPS (Port 3000)        | JWT Bearer Token
+                         HTTPS (Port 3000)        | Authorization: Bearer <Supabase JWT>
                                                   v
-+-----------------------------------------------------------------------------------+
-|                        Server-Side Express Runtime (server.ts)                    |
-|                                                                                   |
-|  +--------------------+   +-----------------------+   +------------------------+  |
-|  | /healthz & /status |   |  Copilot Auth Guard   |   |  Vite Dev Middleware   |  |
-|  |  Health Probes     |   |  JWT & Profile Check  |   |  or dist/ Static Serv  |  |
-|  +--------------------+   +-----------+-----------+   +------------------------+  |
-|                                       |                                           |
-|                           +-----------v-----------+                               |
-|                           |  Usage Rate Limiter   |                               |
-|                           |  (10 req/min, max 5)  |                               |
-|                           +-----------+-----------+                               |
-|                                       |                                           |
-|                           +-----------v-----------+                               |
-|                           | Context Assembler     |                               |
-|                           | Strict Role Isolation |                               |
-|                           +-----------+-----------+                               |
-|                                       |                                           |
-|                           +-----------v-----------+                               |
-|                           | GeminiCopilotService  |                               |
-|                           | Secret Redaction/WORM |                               |
-|                           +-----------+-----------+                               |
-+---------------------------------------|-------------------------------------------+
-                                        |
-                 +----------------------+----------------------+
-                 |                                             |
-                 v                                             v
-+---------------------------------+           +---------------------------------+
-|     Google GenAI Services       |           |       Supabase PostgreSQL       |
-|  generativelanguage.googleapis  |           |  - user_profiles (Triggers)     |
-|  Model: gemini-3.1-flash-lite   |           |  - alerts (RLS Guarded)         |
-|         gemini-3.8-flash        |           |  - alert_notes (Immutable)      |
-|  Advisory threat recommendations|           |  - incident_tasks (Scoped)      |
-|                                 |           |  - audit_logs (WORM Storage)    |
-|                                 |           |  - detection_recommendations    |
-|                                 |           |  - RPC Aggregates & Knowledge   |
-+---------------------------------+           +---------------------------------+
++-----------------------------------------------------------------------------------------+
+|                         Server-Side Express Runtime (server.ts)                         |
+|                                                                                         |
+|  +--------------------+   +-------------------------+   +----------------------------+  |
+|  | /healthz & /status |   |   Copilot Auth Guard    |   |    Vite Dev Middleware     |  |
+|  |  Health Probes     |   | JWT + user_profiles RLS |   |  or dist/ Static Serving   |  |
+|  +--------------------+   +------------+------------+   +----------------------------+  |
+|                                        |                                                |
+|                            +-----------v-----------+                                    |
+|                            | Usage & Dedupe Guard  |                                    |
+|                            | 20/min, 2/user, max 5 |                                    |
+|                            +-----------+-----------+                                    |
+|                                        |                                                |
+|                            +-----------v-----------+                                    |
+|                            | Hybrid Copilot Router |                                    |
+|                            | Intent + Resilience   |                                    |
+|                            | (Retries & Breakers)  |                                    |
+|                            +-----+-----------+-----+                                    |
+|                                  |           |                                          |
+|      General Cybersecurity Qs    |           |    Operational / Entity / Role Queries   |
+|  +-------------------------------v--+     +--v---------------------------------------+  |
+|  |     ExternalRagClient            |     | CopilotContextAssembler + Retriever      |  |
+|  |  (ragClient.ts, 28s timeout)     |     | Request-scoped Supabase client (caller   |  |
+|  |  Forwards { question } + JWT     |     | JWT under RLS; never service_role)       |  |
+|  +---------------+------------------+     +--------------------+---------------------+  |
+|                  |                                             |                        |
+|                  |                                             v                        |
+|                  |                        +------------------------------------------+  |
+|                  |                        | GeminiCopilotService (30s timeout)       |  |
+|                  |                        | Secret Redaction + Citation Grounding    |  |
+|                  |                        +--------------------+---------------------+  |
++------------------|---------------------------------------------|------------------------+
+                   |                                             |
+                   v                                             +------------------------+
++----------------------------------+                             |                        |
+| Separate Render Python RAG API   |                             v                        v
+| (Maintained in separate repo)    |        +-----------------------------+  +-----------------------------+
+| POST ${RAG_API_BASE_URL}/api/v1/ |        |    Google GenAI Services    |  |     Supabase PostgreSQL     |
+|   chat                           |        | Model: gemini-3.1-flash-lite|  | - user_profiles (Triggers)  |
+| Role-isolated PDF knowledge base |        |   (override: COPILOT_MODEL) |  | - alerts (RLS Guarded)      |
+| Returns answer + PDF citations   |        | Advisory operational output |  | - alert_notes (Immutable)   |
++----------------------------------+        +-----------------------------+  | - incident_tasks (Scoped)   |
+                                                                             | - audit_logs (WORM Storage) |
+                                                                             | - detection_recommendations |
+                                                                             | - Role Knowledge & RPCs     |
+                                                                             +-----------------------------+
 ```
 
 ### Architectural Tenets
-1. **Zero Client-Side AI Execution:** The client bundle contains zero references to `@google/genai` or server API keys. All model queries are mediated by the backend.
-2. **Authoritative Backend Role Derivation:** Client-provided roles, query parameters, or headers are ignored. The backend retrieves roles authoritatively from PostgreSQL `user_profiles`.
-3. **Dual Persistence Mode:**
+1. **Zero Client-Side AI Execution:** The client bundle contains zero references to `@google/genai`, `GEMINI_API_KEY`, or `RAG_API_BASE_URL`. All model and external RAG calls are mediated server-side by Express.
+2. **Authoritative Backend Role Derivation & Request-Scoped RLS:** Client-provided roles, query parameters, or headers are ignored. The backend verifies the Supabase JWT, reads authoritative role/approval status from `user_profiles`, and executes operational Supabase queries through a per-request client bound to the caller's JWT (never `SUPABASE_SERVICE_ROLE_KEY`).
+3. **Hybrid Knowledge Separation:** Unambiguous general cybersecurity knowledge queries route to the external Render Python RAG service (`POST ${RAG_API_BASE_URL}/api/v1/chat`), while operational and application-specific queries stay inside Express + Supabase + Gemini.
+4. **Dual Persistence Mode:**
    - **Live Supabase Mode:** When `VITE_SUPABASE_URL` and valid keys are configured, queries hit Supabase with cryptographic RLS.
-   - **Development Demo Mode:** When unconfigured, the application falls back safely to in-memory repositories (`LocalAlertRepository`, etc.) without throwing unhandled network exceptions.
+   - **Development Demo Mode:** When unconfigured in local development, the UI falls back safely to in-memory repositories (`LocalAlertRepository`, etc.), while `/api/copilot/*` fails closed with HTTP `401 DEMO_MODE_AUTHENTICATION_UNAVAILABLE`.
 
 ---
 
@@ -249,7 +260,7 @@ Modern enterprise Security Operations Centers face four structural vulnerabiliti
 
 ## 8. Role-Based Access and Permissions
 
-KRYPTION enforces four distinct roles with strictly isolated operational boundaries:
+KRYPTRION enforces four distinct roles with strictly isolated operational boundaries:
 
 | Capability / Permission | SOC Analyst | Security Engineer | IT Operations | Super Admin |
 |---|:---:|:---:|:---:|:---:|
@@ -307,7 +318,7 @@ The database architecture is built on PostgreSQL with Supabase, enforcing:
 
 ## 11. SQL Schema and Migration Information
 
-The database schema is organized into four sequential migrations in `supabase/migrations/`:
+The core database schema and subsequent forward-only governance/hardening migrations are organized sequentially in `supabase/migrations/`:
 
 1. `20261015000000_initial_cyberops_soc_schema.sql` (627 lines)
    - Creates `platform_bootstrap_state`, `user_profiles`, `alerts`, `alert_notes`, `incident_tasks`, `audit_logs`.
@@ -327,6 +338,9 @@ The database schema is organized into four sequential migrations in `supabase/mi
    - Creates `detection_improvement_recommendations`.
    - Implements triggers for creation validation, mutation authorization, and automatic operational audit logging.
    - Grants and RLS policies isolating Security Engineers and SOC Analysts from IT Ops and Super Admin.
+5. **Subsequent Forward-Only Hardening & Governance Migrations (`20261113000000`–`20261117000000`):**
+   - Includes account activity retention/FK compatibility, service-role & `SECURITY DEFINER` hardening, knowledge table RLS/grants (`20261116000000_knowledge_tables_rls_and_grants.sql`), and:
+   - **`20261117000000_restrict_incident_tasks_update_policy.sql`:** Forward-only defense-in-depth hardening of `public.incident_tasks` RLS. Drops and recreates `"tasks_update_policy"` (`FOR UPDATE TO authenticated`) so `UPDATE` is permitted solely for approved `soc_analyst` users or approved `it_operations` users updating rows where `assigned_role = 'it_operations'` (in both `USING` and `WITH CHECK`), completely excluding `security_engineer` and `super_admin` from `UPDATE` while preserving `"tasks_select_policy"` read-only access for Security Engineers. **Verification Status:** Verified locally via static migration assertions (`src/test/sqlMigrationSecurityTest.ts`, `src/test/copilotRequestScopedRlsTest.ts`) and mocked PostgREST `PATCH` tests; applied and recorded in `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) migration history with `pg_policies` definition confirmed and temporary SQL test data rolled back (individual live multi-role SQL RLS execution results remain partially unverified; not applied to production `onmwasyzmijazlgpzot`).
 
 ### Disaster Recovery & Rollback
 - `supabase/rollback_strategy.sql`: Contains safe, non-destructive recovery procedures (trigger pauses and table archival). **Never executes `DROP TABLE CASCADE` or `TRUNCATE`.**
@@ -356,111 +370,116 @@ The server exposes backend routes via Express in `server.ts` and `src/server/ai/
 - **Response:**
   ```json
   {
-    "service": "CyberOps SOC API",
+    "service": "KRYPTRION API",
     "status": "online",
     "version": "1.0.0"
   }
   ```
 
 ### `GET /api/copilot/status`
-- **Description:** Retrieves Copilot operational status and AI model readiness.
+- **Description:** Retrieves Copilot operational status, active Gemini model identifier, and model readiness.
 - **Authentication:** Required (`Authorization: Bearer <JWT>`). Must be an approved account.
 - **Response (Operational Roles: `soc_analyst`, `security_engineer`, `it_operations`):**
   ```json
   {
     "status": "online",
     "modelConfigured": true,
-    "role": "soc_analyst"
+    "role": "soc_analyst",
+    "model": "gemini-3.1-flash-lite"
   }
   ```
 - **Response (`super_admin` only):**
-  Includes platform governance metrics (`activeRequests`, `maxConcurrency`, `trackedUsers`).
+  Includes the base fields above plus platform governance metrics (`metrics: { activeRequests, maxConcurrency, trackedUsers }`).
 
 ### `POST /api/copilot/chat`
-- **Description:** Dispatches a structured, role-scoped prompt to the server-side Gemini AI model.
+- **Description:** Dispatches a role-scoped Copilot prompt through the Hybrid Copilot router. Unambiguous general cybersecurity knowledge queries route to the external Render Python RAG service (`POST ${RAG_API_BASE_URL}/api/v1/chat`); operational, entity, host, alert, task, MITRE, and governance queries execute through Express, request-scoped Supabase RLS context assembly, and Gemini.
 - **Authentication:** Required (`Authorization: Bearer <JWT>`). Must be an approved account.
-- **Rate Limit:** 10 requests / minute / user. Concurrency: Max 5 concurrent requests platform-wide.
+- **Rate Limits & Concurrency Controls:**
+  - **Per-user rate limit:** 20 requests / minute / user (`RATE_LIMIT_EXCEEDED`, HTTP `429`).
+  - **Per-user concurrency & deduplication:** Max 2 concurrent requests per user (`USER_CONCURRENCY_LIMIT_REACHED`, HTTP `429`) and duplicate simultaneous identical-prompt rejection (`DUPLICATE_REQUEST_IN_FLIGHT`, HTTP `429`).
+  - **Global concurrency:** Max 5 concurrent requests platform-wide (`CONCURRENCY_LIMIT_REACHED`, HTTP `503`).
 - **Request Body:**
   ```json
   {
     "prompt": "Analyze alert telemetry and recommend immediate triage steps.",
-    "contextType": "alert_triage",
-    "entityId": "ALT-2026-1049"
+    "contextType": "auto",
+    "entityId": "ALT-2026-1049",
+    "hostName": "SIM-WIN-001"
   }
   ```
-  *(Allowed `contextType`: `alert_triage`, `mitre_analysis`, `remediation_task`, `platform_health`, `general_soc`)*
+  *(Optional `contextType`: `'auto'` or one of `alert_triage`, `mitre_analysis`, `remediation_task`, `platform_health`, `general_soc`; optional `entityId` and `hostName`)*
 - **Response:**
   ```json
   {
-    "response": "Advisory recommendation: 1. Confirm process lineage of procdump_x64.exe [KNOW-SOC_ANALYST-0]...",
-    "text": "Advisory recommendation: 1. Confirm process lineage of procdump_x64.exe [KNOW-SOC_ANALYST-0]...",
+    "response": "Advisory recommendation: 1. Confirm process lineage of procdump_x64.exe [ALERT-ALT-2026-1049] [KNOW-SOC_ANALYST-0]...",
+    "text": "Advisory recommendation: 1. Confirm process lineage of procdump_x64.exe [ALERT-ALT-2026-1049] [KNOW-SOC_ANALYST-0]...",
     "role": "soc_analyst",
     "contextType": "alert_triage",
     "entityId": "ALT-2026-1049",
     "isAdvisory": true,
     "disclaimer": "AI Copilot analysis is strictly advisory and requires human verification before operational action.",
     "model": "gemini-3.1-flash-lite",
+    "requestId": "req_a1b2c3d4e5f67890",
     "retrievedKnowledgeCount": 3,
     "retrievedCitations": [
-      "[ALERT-ALT-2026-1049]",
-      "[KNOW-SOC_ANALYST-0]",
-      "[KNOW-SOC_ANALYST-1]"
+      "ALERT-ALT-2026-1049",
+      "KNOW-SOC_ANALYST-0",
+      "KNOW-SOC_ANALYST-1"
     ],
+    "evidenceStatus": "sufficient",
     "detectedIntent": {
       "category": "alert_triage",
-      "confidence": 0.95,
-      "extractedEntityId": "ALT-2026-1049"
+      "confidence": "high",
+      "extractedEntityId": "ALT-2026-1049",
+      "extractedHostName": "SIM-WIN-001",
+      "reason": "Extracted alert entity identifier from prompt."
     },
-    "timestamp": "2026-11-06T11:22:00.000Z"
+    "timestamp": "2026-12-09T11:22:00.000Z"
   }
   ```
+  *(Responses also return an `X-Request-Id` header. Error responses return `{ error, code, errorCategory, requestId, retryAfterSeconds?, requiredPermission? }` and a `Retry-After` header when applicable.)*
 - **Status Codes:**
-  - `200 OK`: Successful generation.
-  - `400 Bad Request`: Empty prompt, invalid context type, or oversized payload (>2000 chars).
-  - `401 Unauthorized`: Missing, expired, or invalid session token (`UNAUTHENTICATED`, `INVALID_TOKEN`).
-  - `403 Forbidden`: Account pending, disabled, or unauthorized role query (`ACCESS_DENIED`).
-  - `429 Too Many Requests`: User rate limit exceeded (`Retry-After` header returned).
-  - `502 Bad Gateway`: Upstream model returned empty advisory (`EMPTY_MODEL_RESPONSE`).
-  - `503 Service Unavailable`: Upstream high demand or concurrency limit reached (`COPILOT_UNAVAILABLE`).
-  - `504 Gateway Timeout`: Upstream model timed out after 30 seconds (`MODEL_TIMEOUT`).
+  - `200 OK`: Successful advisory or RAG response.
+  - `400 Bad Request`: Empty prompt, invalid context type/entity ID, or oversized prompt (>2000 chars).
+  - `401 Unauthorized`: Missing, expired, or invalid session token (`UNAUTHENTICATED`, `INVALID_TOKEN`, `DEMO_MODE_AUTHENTICATION_UNAVAILABLE`, `RAG_AUTH_FAILED`, `GEMINI_AUTH_FAILED`).
+  - `403 Forbidden`: Account pending/disabled, invalid role, or unauthorized operational access (`ACCESS_DENIED`, `ACCOUNT_NOT_APPROVED`, `INVALID_ROLE`, `RAG_ACCESS_DENIED`, `GEMINI_PERMISSION_DENIED`).
+  - `404 Not Found`: Upstream model or RAG resource not found (`MODEL_NOT_FOUND`, `RAG_RESOURCE_NOT_FOUND`).
+  - `422 Unprocessable Entity`: Model safety filter block (`CONTENT_FILTERED`).
+  - `429 Too Many Requests`: Local or upstream rate limit (`RATE_LIMIT_EXCEEDED`), non-retryable billing/daily quota exhaustion (`QUOTA_EXHAUSTED`), per-user concurrency cap (`USER_CONCURRENCY_LIMIT_REACHED`), or duplicate in-flight submission (`DUPLICATE_REQUEST_IN_FLIGHT`).
+  - `502 Bad Gateway`: Upstream provider returned empty or malformed payload (`EMPTY_MODEL_RESPONSE`, `UPSTREAM_BAD_GATEWAY`, `RAG_MALFORMED_RESPONSE`).
+  - `503 Service Unavailable`: Upstream high demand/network failure, platform concurrency limit, or open circuit breaker (`COPILOT_UNAVAILABLE`, `RAG_UNAVAILABLE`, `UPSTREAM_NETWORK_ERROR`, `CONCURRENCY_LIMIT_REACHED`, `CIRCUIT_OPEN`).
+  - `504 Gateway Timeout`: Upstream Gemini (30s) or external RAG (28s) request timed out (`MODEL_TIMEOUT`, `RAG_TIMEOUT`).
 
 ---
 
-## 13. AI Integration (Google GenAI Copilot)
+## 13. AI Integration (Hybrid Copilot: Google Gemini + Render Python RAG)
 
-KRYPTION integrates Google Gemini server-side via the modern `@google/genai` TypeScript SDK (version 2.4.0+).
+KRYPTRION implements a server-side **Hybrid AI Copilot** combining:
+1. **External Render Python RAG Service (`src/server/ai/ragClient.ts`):** Handles unambiguous general cybersecurity knowledge questions across all four approved roles via `POST ${RAG_API_BASE_URL}/api/v1/chat`.
+2. **Express + Request-Scoped Supabase + Google Gemini (`@google/genai` 2.x, `src/server/ai/geminiClient.ts`):** Handles operational and application-specific queries (alerts, hosts, incident remediation tasks, MITRE ATT&CK coverage, and platform governance) grounded in authorized Supabase records.
 
-### Key AI Safety Invariants
-1. **Server-Side Encapsulation:** The frontend never connects directly to Google APIs. `GEMINI_API_KEY` is loaded exclusively inside Node.js `process.env`.
-2. **Context Sanitization & Anti-Injection:** All untrusted telemetry, process paths, command lines, and user inputs are enclosed in XML-style boundary tags:
-   ```xml
-   <untrusted_security_data type="alert_triage">
-     Sysmon Event ID 10: SourceImage=C:\Users\Public\procdump_x64.exe...
-   </untrusted_security_data>
-   <untrusted_user_input>
-     Investigate this memory dump
-   </untrusted_user_input>
-   ```
-   HTML special characters (`<`, `>`, `&`) are escaped to prevent prompt breakout attacks.
-3. **Secret Redaction:** `GeminiCopilotService` automatically scans all generated model text and redacts JWT tokens, Supabase keys, API keys, and connection credentials before sending them to the client.
-4. **Mandatory Advisory Disclaimers:** All model responses include an advisory flag (`isAdvisory: true`) and require human verification.
-5. **Model Resilience & Recommendation:**
-   - Default Model: `gemini-3.1-flash-lite` (or configurable via `COPILOT_MODEL`).
-   - Verified Compatibility: High-speed threat analysis in <2 seconds.
-6. **Automatic Intent & Entity Detection:**
-   - Evaluates natural language queries automatically across 5 operational scopes (`alert_triage`, `mitre_analysis`, `remediation_task`, `platform_health`, `general_soc`).
-   - Extracts alert (`ALT-...`), task (`TSK-...`), and MITRE (`T1...`) identifiers without manual dropdown selection.
-   - Independent role authorization: intent detection never bypasses or alters server-side clearance boundaries.
-7. **Safe Markdown Rendering & Dynamic UI Model Indicator:**
-   - Model outputs are rendered via `CopilotMarkdown` using native React elements with 100% zero `dangerouslySetInnerHTML`.
-   - Protocol sanitization neutralizes unsafe `javascript:` or `data:` links.
-   - Dynamic model badges in header, greeting, and loading indicators reflect live server configuration (`gemini-3.1-flash-lite`).
-8. **Role-Scoped Grounded Knowledge Retrieval (RAG):**
-   - `CopilotKnowledgeRetriever.ts` fetches role-authorized operational data and knowledge guidelines prior to model dispatch.
-   - Dual-mode separation guarantees live Supabase mode queries PostgreSQL tables (`soc_analyst_knowledge`, `security_engineer_knowledge`, `it_operations_knowledge`, `alerts`, `incident_tasks`) without silent mock substitution, while local demo mode uses in-memory repositories without triggering unconfigured client errors.
-   - Retrieved records are delimited in `<untrusted_security_data type="retrieved_knowledge">` and assigned deterministic citation markers (`[KNOW-...]`, `[ALERT-...]`, `[TASK-...]`, `[AUDIT-...]`).
-   - Grounded context assembly enforces strict negative constraints: if no operational evidence exists, the Copilot explicitly reports its absence instead of hallucinating.
-   - Interactive UI drawer renders live citation chips and auto-detected intent badges alongside advisory output.
+### Key AI Safety, Grounding & Resilience Invariants
+1. **Server-Side Encapsulation:** The frontend never connects directly to Google APIs or the Render RAG service. `GEMINI_API_KEY` and `RAG_API_BASE_URL` are read exclusively inside Node.js `process.env` (never `VITE_*`).
+2. **Conservative Hybrid Routing (`shouldRouteToExternalRag` in `copilotRouter.ts`):**
+   - Routes to Render RAG **only** when `RAG_API_BASE_URL` is valid/configured, resolved context is `general_soc`, no explicit/extracted entity ID or hostname is present, and no live workspace/operational/account keywords are detected.
+   - Sends strictly `{"question": "<prompt>"}` with the server-verified caller `Authorization: Bearer <token>`, `redirect: 'error'`, a **28-second** per-attempt timeout, and a **1 MB** response size ceiling.
+   - Formats validated PDF sources as separate citations (`source.pdf (p. N)`) and abstains safely if `retrieved_chunks === 0` or verified source citations are absent (`no_rag_knowledge` / `insufficient_or_conflicting`).
+3. **Request-Scoped Operational Context & Host/Alert Separation (`copilotContextAssembler.ts`, `copilotKnowledgeRetriever.ts`):**
+   - Executes all operational Supabase queries and role-scoped knowledge table lookups via per-request Supabase clients bound to the caller's verified JWT under PostgreSQL RLS (never `SUPABASE_SERVICE_ROLE_KEY`).
+   - Separates **Host Overview** and **Associated Alert Analysis** when both a host and alert are requested, reporting only database-returned fields and distinguishing observed endpoint activity from inferred attacker behavior.
+   - Delimits untrusted telemetry and user prompts in XML-style boundary tags with HTML entity escaping to prevent prompt injection.
+4. **Deterministic Formatting, Citation Grounding & Redaction (`copilotResponseFormatter.ts`, `geminiClient.ts`, `ragClient.ts`):**
+   - Separates concatenated citations, strips unretrieved/fabricated citations, distinguishes Live Operational Evidence (`[ALERT-...]`, `[TASK-...]`, `[AUDIT-...]`) from Knowledge Base RAG Evidence (`[KNOW-...]`, `[source.pdf (p. N)]`), masks email addresses in `platform_health` summaries and error logs, and redacts Bearer tokens, JWTs, Supabase keys, API keys, and DB credentials.
+   - Default Gemini model: `gemini-3.1-flash-lite` (configurable via `COPILOT_MODEL`), 30-second per-attempt timeout, `temperature: 0.2`, `maxOutputTokens: 2048`.
+5. **Single-Layer Bounded Retries, Concurrency & Per-Provider Circuit Breakers (`copilotUsageControl.ts`, `copilotResilience.ts`):**
+   - **Usage & Concurrency:** 20 req/min/user sliding window, max 2 concurrent requests/user, duplicate simultaneous identical-prompt rejection, and max 5 concurrent requests globally.
+   - **Bounded Retries:** Single centralized retry layer in `copilotResilience.ts` (no nested retries in client, Gemini SDK, or RAG client): max **2 retries** (up to 3 total attempts), exponential backoff with equal jitter (`400 ms` base, `3,000 ms` max delay), and a hard **6,000 ms** total retry duration budget. Honors `Retry-After` headers (delta-seconds and HTTP-date). Retries **only** confirmed transient errors (`429` transient throttling, `502`, `503`, `504`, transient network errors); **never** retries `400`/`401`/`403` RBAC denials/`404`/`422` or non-retryable billing/daily `QUOTA_EXHAUSTED`.
+   - **Independent Circuit Breakers:** Separate circuit breakers for `gemini` and `rag` open after **5 consecutive logical transient failures** (one count per exhausted request), pause calls for a **30-second cooldown** (`503 CIRCUIT_OPEN` with `Retry-After`), and allow a single half-open probe request on recovery.
+   - **Privacy-Safe Diagnostics:** Every `/api/copilot/chat` request carries an `X-Request-Id` correlation header and emits structured diagnostic records containing status, latency, retry count, provider, and circuit state — never prompts, JWTs, API keys, emails, or response bodies.
+6. **Safe Markdown Rendering & Client Transport (`CopilotMarkdown.tsx`, `copilotClientService.ts`):**
+   - `CopilotMarkdown` renders pure React elements with zero `dangerouslySetInnerHTML` or `innerHTML`.
+   - `copilotClientService.ts` dispatches `GET /api/copilot/status` and `POST /api/copilot/chat` via `XMLHttpRequest` (40-second client timeout) with same-origin paths and Supabase Bearer JWT authentication, surfacing structured retryable vs. non-retryable errors in `CopilotDrawer.tsx`.
+   - `DevRoleSimulator` is disabled whenever `isSupabaseConfigured()` is `true`; even in offline dev demo mode it mutates client persona state only and cannot pass backend `authenticateCopilotRequest` checks (Express returns HTTP `401 DEMO_MODE_AUTHENTICATION_UNAVAILABLE`).
 
 ---
 
@@ -470,7 +489,7 @@ KRYPTION integrates Google Gemini server-side via the modern `@google/genai` Typ
 kryptrion-cyberops-soc/
 ├── .env.example                    # Default template configuration file with placeholder values
 ├── .env.staging.example            # Public-only staging frontend template (KRYPTRION-STAGING)
-├── .gitignore                      # Excludes node_modules, dist, dist-staging, .env*, and logs
+├── .gitignore                      # Excludes node_modules, dist, dist-staging, .env*, .aistudio/, public/assets/aistudio/, and logs
 ├── bun.lock                        # Bun lockfile (v2 JSON)
 ├── CHANGELOG.md                    # Project changelog with version history
 ├── index.html                      # HTML entry point, SEO meta, theme initialization
@@ -499,7 +518,9 @@ kryptrion-cyberops-soc/
 │       ├── 20261114000200_harden_account_activity_service_role_grants.sql
 │       ├── 20261114000300_secure_platform_bootstrap_state.sql
 │       ├── 20261115000000_platform_identity_and_governance_upgrade.sql
-│       └── 20261115000100_harden_service_role_and_security_definer_functions.sql
+│       ├── 20261115000100_harden_service_role_and_security_definer_functions.sql
+│       ├── 20261116000000_knowledge_tables_rls_and_grants.sql
+│       └── 20261117000000_restrict_incident_tasks_update_policy.sql
 └── src/
     ├── App.tsx                     # Main application component and view orchestrator
     ├── index.css                   # Global Tailwind CSS v4 styling
@@ -538,14 +559,18 @@ kryptrion-cyberops-soc/
     │   ├── activity/               # Server-side verified account activity API & service
     │   │   ├── accountActivityRouter.ts
     │   │   └── accountActivityService.ts
-    │   ├── ai/                     # Server-side AI Copilot modules
-    │   │   ├── copilotAuth.ts      # Cryptographic JWT authentication middleware
-    │   │   ├── copilotContextAssembler.ts # Role-scoped prompt constructor
-    │   │   ├── copilotIntentDetector.ts   # Automatic intent and entity detection
-    │   │   ├── copilotRouter.ts    # Express router for /api/copilot
-    │   │   ├── copilotUsageControl.ts # Concurrency & rate-limiting controllers
-    │   │   ├── geminiClient.ts     # @google/genai service with secret redaction
-    │   │   └── types.ts            # Shared Copilot TypeScript types
+    │   ├── ai/                     # Server-side Hybrid AI Copilot modules
+    │   │   ├── copilotAuth.ts      # Cryptographic JWT authentication & request-scoped client
+    │   │   ├── copilotContextAssembler.ts # Role-scoped operational & host/alert context builder
+    │   │   ├── copilotIntentDetector.ts   # Deterministic intent, entity & host detection
+    │   │   ├── copilotKnowledgeRetriever.ts # Request-scoped RLS Supabase knowledge retrieval
+    │   │   ├── copilotResilience.ts       # Bounded retries, circuit breakers & diagnostics
+    │   │   ├── copilotResponseFormatter.ts # Citation separation, grounding & Markdown cleanup
+    │   │   ├── copilotRouter.ts    # Express router for /api/copilot/* (Hybrid routing)
+    │   │   ├── copilotUsageControl.ts # Concurrency, deduplication & rate-limiting controllers
+    │   │   ├── geminiClient.ts     # @google/genai service with timeout & secret redaction
+    │   │   ├── ragClient.ts        # Server-to-server client for Render Python RAG (/api/v1/chat)
+    │   │   └── types.ts            # Shared Copilot & external RAG TypeScript types
     │   └── env/
     │       └── environmentLoader.ts # Explicit KRYPTRION_ENV=staging isolation & URL parity loader
     ├── services/                   # Business logic and domain services
@@ -571,7 +596,7 @@ kryptrion-cyberops-soc/
 
 ## 15. Prerequisites
 
-Before installing KRYPTION, ensure the following are installed:
+Before installing KRYPTRION, ensure the following are installed:
 - **Node.js:** `v20.0.0` or higher (Node.js `v22.x` recommended).
 - **Package Manager:** `npm` (v10+) or `bun` (v1.1+).
 - **Git:** Version 2.30+ installed.
@@ -630,6 +655,9 @@ VITE_SUPABASE_ANON_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.your-anon-key"
 # Alternatively, modern publishable keys are supported:
 # VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_your-key"
 
+# Primary Backend Supabase URL (must match VITE_SUPABASE_URL when configured)
+SUPABASE_URL="https://your-project-id.supabase.co"
+
 # Confidential Server-Only Configuration (server.ts ONLY)
 # DANGER: NEVER prefix with VITE_ or import into src/ code!
 SUPABASE_SERVICE_ROLE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.your-service-role-key"
@@ -642,18 +670,24 @@ GEMINI_API_KEY="AIzaSyYourGeminiApiKeyHere"
 
 # Optional Model Override (Defaults to gemini-3.1-flash-lite)
 COPILOT_MODEL="gemini-3.1-flash-lite"
+
+# Server-Only External Render Python RAG Backend Base URL (POST ${RAG_API_BASE_URL}/api/v1/chat)
+# HTTPS is required in production; NEVER prefix with VITE_ or expose to browser code.
+RAG_API_BASE_URL="https://your-deployed-rag-service.onrender.com"
 ```
 
-> **Default Mode Note:** When `KRYPTRION_ENV` is unset, `server.ts` loads `.env` only, `scripts/bootstrapAdmin.ts` loads `.env.bootstrap` then `.env`, and staging files (`.env.staging*`) are ignored. If `VITE_SUPABASE_URL` is omitted or set to placeholders in default development mode, the platform enters **Development Demo Mode** with local in-memory storage.
+> **Default Production Dev Preview:** Normal development startup (`npm run dev` -> `tsx server.ts`) runs in default mode (`KRYPTRION_ENV` unset, `default`, or `production`), resolves AI Studio Secrets / `process.env` and `.env` (pointing to Production `https://onmwasyzmijazlgpzot.supabase.co`, project ref `onmwasyzmijazlgpzot`), validates `SUPABASE_URL` / `VITE_SUPABASE_URL` parity at startup, prevents mismatched cross-project JWT keys from shadowing matching keys, and completely ignores `.env.staging*`. If both `VITE_SUPABASE_URL` and `SUPABASE_URL` are omitted in default development mode, the platform enters **Development Demo Mode** with local in-memory storage.
+>
+> **Required AI Studio Secret Names (Production Default):** `VITE_SUPABASE_URL`, `SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (or `VITE_SUPABASE_ANON_KEY`), `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, and `RAG_API_BASE_URL` (for general cybersecurity knowledge routing), with `KRYPTRION_ENV` unset (or `default`/`production`).
 
-### Isolated Staging Setup (`KRYPTRION_ENV=staging`)
+### Optional Isolated Staging Fallback (`KRYPTRION_ENV=staging`)
 
-KRYPTRION provides an explicit, fail-closed staging environment targeting **`KRYPTRION-STAGING`** (`https://jeotpwugwxrpgnpnnlqj.supabase.co`, project ref `jeotpwugwxrpgnpnnlqj`, region `ap-south-1`):
+Staging validation on **`KRYPTRION-STAGING`** (`https://jeotpwugwxrpgnpnnlqj.supabase.co`, project ref `jeotpwugwxrpgnpnnlqj`, region `ap-south-1`) is complete and retired from default `npm run dev` startup. Optional explicit staging scripts and safety infrastructure remain available when `KRYPTRION_ENV=staging` is explicitly selected:
 
-1. **Public Frontend Variables (`.env.staging`):** Copy `.env.staging.example` to `.env.staging` and set **only** public `VITE_*` variables (`VITE_SUPABASE_URL="https://jeotpwugwxrpgnpnnlqj.supabase.co"` and `VITE_SUPABASE_ANON_KEY` or `VITE_SUPABASE_PUBLISHABLE_KEY`). Never place server secrets (`SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`, etc.) in `.env.staging`.
+1. **Public Frontend Variables (`.env.staging`):** If reactivating staging locally, copy `.env.staging.example` to `.env.staging` and set **only** public `VITE_*` variables (`VITE_SUPABASE_URL="https://jeotpwugwxrpgnpnnlqj.supabase.co"` and `VITE_SUPABASE_ANON_KEY` or `VITE_SUPABASE_PUBLISHABLE_KEY`). Never place server secrets (`SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`, etc.) in `.env.staging`.
 2. **Confidential Server Secrets (`.env.staging.server` or Host Runtime Environment):** Store `SUPABASE_URL="https://jeotpwugwxrpgnpnnlqj.supabase.co"`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, and `INITIAL_SUPER_ADMIN_EMAIL` in `.env.staging.server` (or `.env.staging.local` / externally injected `process.env`).
 3. **Precedence & Isolation:** In staging mode (`KRYPTRION_ENV=staging`), precedence is `process.env > .env.staging.local > .env.staging.server > .env.staging`. `.env` and `.env.bootstrap` are **never** loaded, Vite disables automatic env-file loading (`envDir: false`, `envPrefix: 'VITE_'`), and both `dev:staging` and `start:staging` fail closed if staging URLs are missing, malformed, mismatched, or point to any origin other than `https://jeotpwugwxrpgnpnnlqj.supabase.co`.
-4. **Live Verification Status:** Staging isolation and build checks are verified locally, **but live staging database migration execution, Super Admin bootstrap, and live runtime smoke testing against `jeotpwugwxrpgnpnnlqj` have not yet occurred.**
+4. **Completed Staging Reference (`KRYPTRION-STAGING` / `jeotpwugwxrpgnpnnlqj`):** Migrations through `20261117000000_restrict_incident_tasks_update_policy.sql` were applied and verified in `jeotpwugwxrpgnpnnlqj`. Production (`onmwasyzmijazlgpzot`) was not modified.
 
 > For the complete environment variable precedence, URL validation, secret-pattern blocking, and fail-closed specification, see [docs/ENVIRONMENT_CONFIGURATION.md](docs/ENVIRONMENT_CONFIGURATION.md).
 
@@ -689,15 +723,15 @@ npm run test:copilot:phase1
 npm run clean
 ```
 
-### Staging Development Commands (`KRYPTRION_ENV=staging`)
+### Optional Staging Development Commands (`KRYPTRION_ENV=staging`)
 
 > **POSIX Shell Requirement:** Staging npm scripts use inline environment assignments (`KRYPTRION_ENV=staging ...`) for Linux, macOS, Google AI Studio, and Cloud Run shells. **Windows CMD and PowerShell are not supported directly** (use WSL2 or a POSIX shell on Windows).
 
 ```bash
-# Start staging development server (Express + Vite --mode staging; fails closed if staging URLs missing/invalid)
+# Optional fallback: start staging development server (Express + Vite --mode staging)
 npm run dev:staging
 
-# Run staging isolation, URL validation, secret guardrail & server fail-closed test suite (44 tests)
+# Run default-mode parity, key protection & staging isolation test suite
 npm run test:staging
 
 # Clean staging build artifacts (dist-staging/)
@@ -749,11 +783,10 @@ To provision live PostgreSQL storage on Supabase:
 1. **Create a Supabase Project:**
    Navigate to [database.new](https://database.new) and create a project.
 2. **Execute SQL Migrations:**
-   In the Supabase Dashboard -> **SQL Editor**, run the migration files in exact numerical sequence:
-   - Run `supabase/migrations/20261015000000_initial_cyberops_soc_schema.sql`
-   - Run `supabase/migrations/20261016000000_user_registration_and_governance.sql`
-   - Run `supabase/migrations/20261031021500_super_admin_reference_datasets_aggregate_rpc.sql`
-   - Run `supabase/migrations/20261104000000_detection_improvement_recommendations.sql`
+   In the Supabase Dashboard -> **SQL Editor**, run the migration files in `supabase/migrations/` in exact numerical sequence (`20261015000000_...` through `20261117000000_restrict_incident_tasks_update_policy.sql`):
+   - Core schema & governance: `20261015000000_initial_cyberops_soc_schema.sql`, `20261016000000_user_registration_and_governance.sql`, `20261031021500_super_admin_reference_datasets_aggregate_rpc.sql`, `20261104000000_detection_improvement_recommendations.sql`
+   - Forward-only governance, activity, knowledge RLS, and task RLS hardening migrations (`20261113000000_...` through `20261117000000_restrict_incident_tasks_update_policy.sql`)
+   - *(Note: On `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`), migrations through `20261117000000_restrict_incident_tasks_update_policy.sql` are applied and tracked in both local and remote migration history; production `onmwasyzmijazlgpzot` remains untouched.)*
 3. **Execute Seed File (Optional):**
    - Run `supabase/seed.sql` to initialize the bootstrap state record and baseline audit log.
 4. **Bootstrap Initial Super Admin:**
@@ -766,7 +799,7 @@ To provision live PostgreSQL storage on Supabase:
      ```bash
      npm run bootstrap:admin:staging -- --confirm-project=jeotpwugwxrpgnpnnlqj
      ```
-     *(Note: Live staging migration execution and staging bootstrap against `jeotpwugwxrpgnpnnlqj` have not yet been executed. See [docs/SUPER_ADMIN_BOOTSTRAP.md](docs/SUPER_ADMIN_BOOTSTRAP.md) for full staging and default bootstrap guardrails.)*
+     *(Note: `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) already has an approved `super_admin` account provisioned. See [docs/SUPER_ADMIN_BOOTSTRAP.md](docs/SUPER_ADMIN_BOOTSTRAP.md) for full staging and default bootstrap guardrails.)*
    - Sign in as the Super Admin at `/login` and access the Platform Governance dashboard at `/admin`.
 
 ---
@@ -785,21 +818,26 @@ To provision live PostgreSQL storage on Supabase:
 
 ## 22. Testing and Verification Instructions
 
-The repository includes over 45 comprehensive test suites located in `src/test/`:
+The repository includes 69 automated test suites located in `src/test/`, including all 11 Copilot suites wired into `npm run test:copilot`:
 
-| Test Suite File | Coverage Focus | Test Count |
-|---|---|:---:|
-| `src/test/sanityCheck.ts` | MITRE reference data, deterministic triage rules, role capabilities | Baseline (3 Tests) |
-| `src/test/authAndGovernanceTest.ts` | Triggers, anti-self-approval, password recovery, session isolation | 118 Tests |
-| `src/test/copilotBackendTest.ts` | Token verification, role isolation, prompt sanitization, rate limits | 173 Tests |
-| `src/test/copilotPhase1AutomaticContextTest.ts` | Automatic intent detection, role boundaries, model indicator, safe Markdown | 33 Tests |
-| `src/test/copilotPhase2RagTest.ts` | Role-scoped knowledge stores, bracketed citations, anti-injection, repository mode separation | 38 Tests |
-| `src/test/copilotUiTest.ts` | Client error wrapping, zero client leakage, drawer invariants | 51 Tests |
-| `src/test/geminiSmokeReportingTest.ts` | Offline exit codes, 503 high demand handling, timeout resilience | 5 Tests |
-| `src/test/incidentResponseLifecycleTest.ts` | 5-stage collaborative incident response lifecycle | Full Suite |
-| `src/test/itOperationsKnowledgeTest.ts` | IT Operations knowledge overview, metrics, and dataset verification | Full Suite |
-| `src/test/stagingEnvironmentTest.ts` | Explicit `KRYPTRION_ENV=staging` isolation, URL bypass rejection, secret guards, `dev:staging`/`runBootstrap()` fail-closed checks | 44 Tests |
-| `src/test/superAdminAggregateRpcTest.ts` | RPC contract, 31 metrics, placeholder sentinels, zero Cartesian product | Full Suite |
+| Test Suite File | Coverage Focus |
+|---|---|
+| `src/test/sanityCheck.ts` | MITRE reference data, deterministic triage rules, role capabilities |
+| `src/test/authAndGovernanceTest.ts` | Triggers, anti-self-approval, password recovery, session isolation |
+| `src/test/copilotBackendTest.ts` | Token verification, role isolation, prompt sanitization, rate limits |
+| `src/test/copilotClientServiceTest.ts` | Client XHR transport, timeouts, structured error mapping |
+| `src/test/copilotGlobalIntentGroundingTest.ts` | General cybersecurity intent detection, citation separation, abstention |
+| `src/test/copilotHostAlertQualityTest.ts` | Host vs. alert separation, factual evidence grounding, MITRE accuracy |
+| `src/test/copilotHybridRagTest.ts` | External Render RAG routing, JWT forwarding, redirect/size/schema guards |
+| `src/test/copilotOperationalFourRolesTest.ts` | End-to-end operational Copilot permissions across all 4 roles |
+| `src/test/copilotPhase1AutomaticContextTest.ts` | Automatic intent detection, role boundaries, model indicator, safe Markdown |
+| `src/test/copilotPhase2RagTest.ts` | Role-scoped knowledge stores, bracketed citations, anti-injection, repository mode separation |
+| `src/test/copilotRequestScopedRlsTest.ts` | Request-scoped Supabase client JWT propagation, key fallback parity, mocked 4-role HTTP RLS, migration checks |
+| `src/test/copilotResilienceTest.ts` | Retry budget, Retry-After handling, per-provider circuit breakers, error classification, concurrency/dedupe, client disconnect |
+| `src/test/copilotUiTest.ts` | Client error wrapping (`XMLHttpRequest`), zero client leakage, drawer invariants |
+| `src/test/sqlMigrationSecurityTest.ts` | Static PostgreSQL migration security invariants, RLS policy guards, WORM triggers, bootstrap RPC |
+| `src/test/stagingEnvironmentTest.ts` | Explicit `KRYPTRION_ENV=staging` isolation, URL bypass rejection, secret guards, fail-closed checks |
+| `src/test/superAdminAggregateRpcTest.ts` | RPC contract, 31 metrics, placeholder sentinels, zero Cartesian product |
 
 ### Running the Test Suites
 ```bash
@@ -840,6 +878,9 @@ KRYPTRION is container-ready and fully compatible with Google Cloud Run, AWS ECS
 - **Port Binding:** Evaluates `PORT` (or Cloud Run default `8080`), falling back to `3000` in development.
 - **Dual Process Management:** `server.ts` bootstraps TypeScript ESM execution via `tsx` or direct Node execution.
 - **Static Asset Serving:** In production (`NODE_ENV=production`), Express serves `dist/` by default (`npm start`), or `dist-staging/` when `KRYPTRION_ENV=staging` (`npm run start:staging`), with an SPA HTML5 history fallback and `/healthz` environment metadata (`kryprionEnv` and `targetProjectRef` reported when staging is active).
+- **Production Runtime & Database Prerequisites:**
+  - Configure Cloud Run build/runtime environment variables for the Production Supabase project (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` or `VITE_SUPABASE_ANON_KEY`, `SUPABASE_URL`, server-only `SUPABASE_SERVICE_ROLE_KEY`, server-only `GEMINI_API_KEY`, and server-only `RAG_API_BASE_URL`). Keep Staging (`jeotpwugwxrpgnpnnlqj`) and Production credentials strictly isolated.
+  - Because Copilot RAG (`CopilotKnowledgeRetriever`) intentionally executes as PostgreSQL role `authenticated` under the caller's verified JWT (never `SUPABASE_SERVICE_ROLE_KEY`), live Supabase projects must have `supabase/migrations/20261116000000_knowledge_tables_rls_and_grants.sql` (and prerequisite migrations) applied; otherwise PostgreSQL raises `42501: permission denied for table security_engineer_knowledge` (or sibling knowledge tables) even when JWT auth succeeds.
 
 ---
 
@@ -857,7 +898,7 @@ KRYPTRION is container-ready and fully compatible with Google Cloud Run, AWS ECS
 2. **Public Authentication Portal (`/login`, `/signup`)**
    - Clean dark/light dual-theme interface with cyber grid background.
    - Quick "Demo Persona Switcher" in development mode for instantaneous role testing.
-   - Password reset modal with neutral status messaging.
+   - Password reset flow enforcing an 8-character minimum (with complexity rules), isolated recovery-session handling, neutral status messaging, and automatic redirect to sign-in.
 
 3. **SOC Analyst Workspace (`/analyst`)**
    - *Top Navigation:* Callsign, active role badge, threat level indicator, live IST time, and AI Copilot trigger.
@@ -890,6 +931,7 @@ KRYPTRION is container-ready and fully compatible with Google Cloud Run, AWS ECS
 
 ## 25. Known Limitations and Pending Features
 
+- **Preview Proxy HTTP 403 Body Interception:** Behind reverse proxies configured with `proxy_intercept_errors on` and `error_page 403 = /forbidden.html` (such as the Google AI Studio preview container's Nginx configuration), Express's legitimate HTTP `403` `application/json` error payloads (`ACCESS_DENIED`, `ACCOUNT_NOT_APPROVED`, `INVALID_ROLE`) are intercepted at the proxy layer and replaced in the browser response with a generic 89-byte `text/html` `403 Forbidden` document (`Server: Google Frontend`). Access remains properly fail-closed with HTTP `403`, and `copilotClientService.ts` safely maps non-JSON 403 bodies without crashing; in direct Express or non-intercepting proxy environments, full JSON `ACCESS_DENIED` details are returned.
 - **Live SIEM Agent Ingestion:** The current release processes synthetic and demonstration telemetry; live Windows Event Forwarding (WEF) and Kafka stream ingestion are planned for v2.0.
 - **Model Capacity Saturation:** During peak Google Cloud hours, `gemini-3.8-flash` may return HTTP 503 high demand. The application defaults to `gemini-3.1-flash-lite` for reliable sub-second responses.
 - **Single Active Tenant:** Designed for single-tenant enterprise deployments; multi-tenant database partitioning is not yet implemented.

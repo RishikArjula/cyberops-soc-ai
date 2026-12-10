@@ -363,11 +363,12 @@ async function runSessionsAndPreferencesTests() {
   console.log('\n-- Group 5: Password Policy Alignment & Scope Verification --');
 
   check(
-    MIN_PASSWORD_LENGTH === 12 &&
-      !validatePasswordStrength('Short1!abcd').valid &&
+    MIN_PASSWORD_LENGTH === 8 &&
+      !validatePasswordStrength('Short1!').valid &&
+      validatePasswordStrength('Abcd12!9').valid &&
       !validatePasswordStrength(' ValidPass123!').valid &&
       validatePasswordStrength('ValidPass2026!').valid,
-    'Shared validatePasswordStrength enforces 12-char complexity & rejects leading/trailing spaces'
+    'Shared validatePasswordStrength enforces 8-char minimum + complexity & rejects leading/trailing spaces'
   );
 
   const authContextCode = fs.readFileSync(

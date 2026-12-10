@@ -2,7 +2,7 @@
 
 This document describes the implemented environment-variable architecture, explicit staging isolation, URL parity validation, and fail-closed security guarantees for **KRYPTRION** across the Vite browser client, Node.js/Express backend services (`server.ts`), and the Super Admin bootstrap CLI (`scripts/bootstrapAdmin.ts`).
 
-> **Live Staging Verification Notice:** While staging configuration, isolation, and unit/build safeguards (`Stage 1I-B` and `Stage 1I-B.1`) are implemented and verified by automated local tests, **live database migration execution, live Super Admin bootstrap, and end-to-end runtime verification against the `KRYPTRION-STAGING` Supabase project (`jeotpwugwxrpgnpnnlqj`) have not yet occurred.**
+> **Environment Default Notice:** Production (`onmwasyzmijazlgpzot`, `https://onmwasyzmijazlgpzot.supabase.co`) is the default environment for normal Google AI Studio Dev Preview (`npm run dev` -> `tsx server.ts`) and standard builds (`npm run build` / `npm start`). The completed `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) validation environment has been retired from default development startup while its explicit `KRYPTRION_ENV=staging` scripts and safety guardrails remain intact as an optional fallback. Production has not been modified.
 
 ---
 
@@ -19,9 +19,10 @@ KRYPTRION enforces strict separation between public client variables bundled by 
 | **Browser (Public)** | `VITE_APP_URL` | Optional | Optional canonical origin used for auth redirect URL construction (`src/context/AuthContext.tsx`). |
 | **Server-Only** | `SUPABASE_URL` | Optional override (Required in staging if `VITE_SUPABASE_URL` unset) | Primary backend Supabase project endpoint for server modules (`copilotAuth.ts`, `accountActivityService.ts`, `bootstrapAdmin.ts`, `environmentLoader.ts`). |
 | **Server-Only (Secret)** | `SUPABASE_SERVICE_ROLE_KEY` | Account Activity & Bootstrap | Privileged administrative key bypassing RLS. **NEVER** prefix with `VITE_` or import into client `src/` code. |
-| **Server-Only** | `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY` | Optional fallback | Server-side fallback public keys checked by `accountActivityService.ts` when `VITE_*` client keys are absent. |
-| **Server-Only (Secret)** | `GEMINI_API_KEY` | AI Copilot | Server-side Google Gemini API key consumed exclusively by `src/server/ai/geminiClient.ts`. |
+| **Server-Only** | `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY` | Optional fallback | Server-side fallback public keys checked by `accountActivityService.ts` and `copilotAuth.ts` when `VITE_*` client keys are absent. |
+| **Server-Only (Secret)** | `GEMINI_API_KEY` | AI Copilot (Operational) | Server-side Google Gemini API key consumed exclusively by `src/server/ai/geminiClient.ts`. |
 | **Server-Only** | `COPILOT_MODEL` | Optional | Optional Gemini model override (defaults to `gemini-3.1-flash-lite`). |
+| **Server-Only** | `RAG_API_BASE_URL` | AI Copilot (General RAG) | Server-side base URL for the separate Render Python RAG service (`POST ${RAG_API_BASE_URL}/api/v1/chat`, consumed exclusively by `src/server/ai/ragClient.ts`). Must use HTTPS in production; rejects placeholders, credentials, query/hash parts, and private/loopback hosts in production. **NEVER** prefix with `VITE_`. |
 | **Server-Only** | `INITIAL_SUPER_ADMIN_EMAIL` | Bootstrap CLI | Registered administrator email required by `scripts/bootstrapAdmin.ts`. |
 | **Server-Only** | `CONFIRM_SUPABASE_PROJECT` | Optional (CLI / Staging Parity) | Optional project confirmation host/ref for `scripts/bootstrapAdmin.ts`; when set in staging mode, must match `jeotpwugwxrpgnpnnlqj`. |
 | **Server-Only** | `PORT`, `APP_URL`, `NODE_ENV` | Runtime | Express HTTP port binding (`3000` dev, `8080` prod default), hosting URL, and Express mode (`development` / `production`). |
@@ -34,8 +35,8 @@ KRYPTRION enforces strict separation between public client variables bundled by 
 
 Environment selection is implemented in `src/server/env/environmentLoader.ts` (`resolveKryprionEnvironment()`):
 
-- **Staging Mode (`KRYPTRION_ENV=staging`):** Selected **only** when `KRYPTRION_ENV` is explicitly set to `staging`. KRYPTRION **never** infers staging from `NODE_ENV`, hostname, or URL.
-- **Default Mode (`default`):** Selected when `KRYPTRION_ENV` is unset, empty, `default`, or `production`. All existing default development and production behaviors remain completely unchanged.
+- **Default Mode (`default`, Production Dev Preview Default):** Selected when `KRYPTRION_ENV` is unset, empty, `default`, or `production`. `npm run dev` runs `tsx server.ts` in this mode, connecting to the Production Supabase project (`onmwasyzmijazlgpzot`) configured via AI Studio Secrets / `process.env` / `.env` while ignoring `.env.staging*`.
+- **Optional Staging Mode (`KRYPTRION_ENV=staging`):** Selected **only** when `KRYPTRION_ENV` is explicitly set to `staging` (e.g., via `npm run dev:staging` or `npm run build:staging`). KRYPTRION **never** infers staging from `NODE_ENV`, hostname, or URL.
 - **Fail-Closed Unknown Values:** Any other `KRYPTRION_ENV` value throws `[KRYPTRION Env Error] Invalid KRYPTRION_ENV value ...` immediately at startup or CLI invocation.
 
 ---
@@ -101,19 +102,20 @@ Before any staging environment values are applied, `src/server/env/environmentLo
 ## 5. Frontend vs. Backend Resolution Behavior
 
 ### 5.1 Frontend Browser Client (`src/lib/supabaseClient.ts`)
-- Reads **only** `VITE_SUPABASE_URL` and public client keys (`resolveSupabaseKey(VITE_SUPABASE_ANON_KEY, VITE_SUPABASE_PUBLISHABLE_KEY)`).
+- Reads **only** `VITE_SUPABASE_URL` and public client keys (`resolveSupabaseKeyForUrl(supabaseUrl, VITE_SUPABASE_ANON_KEY, VITE_SUPABASE_PUBLISHABLE_KEY)`).
+- Rejects any legacy JWT key whose decoded `ref` claim explicitly conflicts with the configured `*.supabase.co` URL project reference so a stale Staging JWT cannot silently shadow a matching Production key.
 - Never accesses or imports `SUPABASE_SERVICE_ROLE_KEY`.
 
 ### 5.2 Backend Supabase URL Precedence (`Stage 1I-A`)
-All backend Supabase consumers resolve the project URL consistently via `resolveCopilotSupabaseUrl()` (`src/server/ai/copilotAuth.ts`), `resolveServerSupabaseUrl()` / `resolveServerSupabaseEnv()` (`src/server/activity/accountActivityService.ts`), and `resolveBootstrapConfig()` (`scripts/bootstrapAdmin.ts`):
+All backend Supabase consumers resolve the project URL consistently via `validateDefaultUrlParity()` (`src/server/env/environmentLoader.ts`), `resolveCopilotSupabaseUrl()` (`src/server/ai/copilotAuth.ts`), `resolveServerSupabaseUrl()` / `resolveServerSupabaseEnv()` (`src/server/activity/accountActivityService.ts`), and `resolveBootstrapConfig()` (`scripts/bootstrapAdmin.ts`):
 
 1. **`SUPABASE_URL`** is evaluated **first** (primary backend project URL).
 2. **`VITE_SUPABASE_URL`** is used **only as fallback** when `SUPABASE_URL` is unset or whitespace-empty.
-3. When both are configured, they must normalize to the exact same project URL; otherwise, backend configuration **fails closed**.
+3. When both are configured, they must normalize to the exact same project origin; otherwise, `server.ts` startup and backend services **fail closed** without exposing secrets.
 
 ### 5.3 Backend Key Resolution
-- **AI Copilot Auth (`src/server/ai/copilotAuth.ts`):** Uses `SUPABASE_SERVICE_ROLE_KEY` when present, or falls back to `VITE_SUPABASE_ANON_KEY || VITE_SUPABASE_PUBLISHABLE_KEY` (scoping `user_profiles` queries to the caller's verified `Authorization: Bearer <token>` JWT under RLS).
-- **Account Activity Service (`src/server/activity/accountActivityService.ts`):** Uses `SUPABASE_SERVICE_ROLE_KEY` exclusively for admin operations (`verifyToken`, `updatePasswordById`, `signOutJwt`, `insertActivityRow`), and strictly public client keys (`VITE_SUPABASE_ANON_KEY || SUPABASE_ANON_KEY`, falling back to `VITE_SUPABASE_PUBLISHABLE_KEY || SUPABASE_PUBLISHABLE_KEY`) for password reauthentication and recovery JWT password updates.
+- **AI Copilot Auth & Request-Scoped RAG (`src/server/ai/copilotAuth.ts`):** For JWT verification and `user_profiles` lookup (`createSupabaseTokenVerifier()`), uses trimmed, project-compatible `SUPABASE_SERVICE_ROLE_KEY` when present, or falls back to `resolveCopilotPublicClientKey()` (`VITE_SUPABASE_ANON_KEY` → `SUPABASE_ANON_KEY` → `VITE_SUPABASE_PUBLISHABLE_KEY` → `SUPABASE_PUBLISHABLE_KEY`, skipping any cross-project JWT key), scoping `user_profiles` queries to the caller's verified `Authorization: Bearer <token>` JWT under RLS. For Copilot RAG and operational repository queries (`createCopilotRequestScopedClient()`), KRYPTRION **strictly rejects `SUPABASE_SERVICE_ROLE_KEY`** and always binds the resolved project-compatible public client key with the caller's Bearer JWT so PostgreSQL executes under the caller's `authenticated` role and RLS policies.
+- **Account Activity Service (`src/server/activity/accountActivityService.ts`):** Uses `SUPABASE_SERVICE_ROLE_KEY` exclusively for admin operations (`verifyToken`, `updatePasswordById`, `signOutJwt`, `insertActivityRow`), and strictly project-compatible public client keys (`VITE_SUPABASE_ANON_KEY || SUPABASE_ANON_KEY`, falling back to `VITE_SUPABASE_PUBLISHABLE_KEY || SUPABASE_PUBLISHABLE_KEY`) for password reauthentication and recovery JWT password updates.
 
 ---
 
@@ -142,8 +144,11 @@ All backend Supabase consumers resolve the project URL consistently via `resolve
 
 ## 7. Fail-Closed Behavior & Non-Disclosure Guarantees
 
+- **Default Server Startup (`server.ts` -> `prepareServerEnvironment()`):**
+  - Enforces `validateDefaultUrlParity(targetEnv)` for default/production development and production runtimes (`npm run dev`, `npm start`).
+  - Allows offline development demo mode when neither `SUPABASE_URL` nor `VITE_SUPABASE_URL` is configured, and throws (`exit 1`) before serving routes if configured URLs are invalid or mismatch across origins.
 - **Staging Server Startup (`server.ts` -> `prepareServerEnvironment()`):**
-  - Enforces `validateStagingUrlParity(targetEnv, { requireConfigured: true })` for **both** staging development (`npm run dev:staging`) and staging production (`npm run start:staging`).
+  - When `KRYPTRION_ENV=staging` is explicitly selected, enforces `validateStagingUrlParity(targetEnv, { requireConfigured: true })` for **both** staging development (`npm run dev:staging`) and staging production (`npm run start:staging`).
   - If staging URLs are missing, invalid, mismatched between `SUPABASE_URL` and `VITE_SUPABASE_URL`, or point to any origin other than `https://jeotpwugwxrpgnpnnlqj.supabase.co`, `server.ts` throws and terminates (`exit 1`) **before** serving API routes or mounting Vite middleware.
 - **Bootstrap CLI (`scripts/bootstrapAdmin.ts`):**
   - Validates URL normalization, staging parity, exact `--confirm-project=jeotpwugwxrpgnpnnlqj` confirmation, service-role key presence/length, and admin email **before** calling `createClient()`.
@@ -160,12 +165,12 @@ All staging scripts are defined in `package.json`:
 
 | Command | Underlying Script | Purpose |
 |---|---|---|
-| `npm run dev:staging` | `KRYPTRION_ENV=staging tsx server.ts` | Starts Express + Vite middleware (`mode: 'staging'`, `envDir: false`). Fails closed if staging URLs are missing/invalid. |
-| `npm run build:staging` | `KRYPTRION_ENV=staging NODE_ENV=production vite build --mode staging` | Builds isolated staging client bundle into `dist-staging/`. |
-| `npm run start:staging` | `KRYPTRION_ENV=staging NODE_ENV=production node server.ts` | Starts production Node/Express runtime serving `dist-staging/` with staging parity enforcement. |
-| `npm run preview:staging` | `KRYPTRION_ENV=staging vite preview --mode staging` | Previews the compiled staging bundle locally. |
+| `npm run dev:staging` | `KRYPTRION_ENV=staging tsx server.ts` | Optional fallback: starts Express + Vite middleware (`mode: 'staging'`, `envDir: false`). Fails closed if staging URLs are missing/invalid. |
+| `npm run build:staging` | `KRYPTRION_ENV=staging NODE_ENV=production vite build --mode staging` | Optional fallback: builds isolated staging client bundle into `dist-staging/`. |
+| `npm run start:staging` | `KRYPTRION_ENV=staging NODE_ENV=production node server.ts` | Optional fallback: starts production Node/Express runtime serving `dist-staging/` with staging parity enforcement. |
+| `npm run preview:staging` | `KRYPTRION_ENV=staging vite preview --mode staging` | Optional fallback: previews the compiled staging bundle locally. |
 | `npm run clean:staging` | `rm -rf dist-staging` | Removes the `dist-staging/` build output directory without touching `dist/`. |
-| `npm run test:staging` | `tsx src/test/stagingEnvironmentTest.ts` | Executes the 44-test automated staging isolation, URL bypass, secret guard, and server fail-closed suite. |
+| `npm run test:staging` | `tsx src/test/stagingEnvironmentTest.ts` | Executes the automated default-mode parity, cross-project key, and staging isolation verification suite. |
 | `npm run bootstrap:admin:staging -- --confirm-project=jeotpwugwxrpgnpnnlqj` | `KRYPTRION_ENV=staging tsx scripts/bootstrapAdmin.ts` | Runs the Super Admin bootstrap CLI locked to staging project `jeotpwugwxrpgnpnnlqj`. |
 
 > **POSIX Shell Requirement:** The staging scripts in `package.json` use POSIX inline environment variable syntax (`KRYPTRION_ENV=staging ...`, `NODE_ENV=production ...`) designed for Linux, macOS, Google AI Studio, and Cloud Run environments. **Windows CMD (`cmd.exe`) and PowerShell are not supported** for running these npm staging scripts directly (use WSL2 or a POSIX shell on Windows).
@@ -190,5 +195,7 @@ All staging scripts are defined in `package.json`:
    GEMINI_API_KEY="your-staging-gemini-api-key"
    INITIAL_SUPER_ADMIN_EMAIL="admin@yourdomain.com"
    COPILOT_MODEL="gemini-3.1-flash-lite"
+   # Optional server-only external Render RAG service URL:
+   # RAG_API_BASE_URL="https://your-staging-rag-service.onrender.com"
    ```
-3. **Version Control Hygiene:** `.gitignore` ignores all `.env*` files (`.env`, `.env.bootstrap`, `.env.staging`, `.env.staging.local`, `.env.staging.server`) and `dist-staging/`, allowing only `.env.example` and `.env.staging.example` to be committed.
+3. **Version Control Hygiene:** `.gitignore` ignores all `.env*` files (`.env`, `.env.bootstrap`, `.env.staging`, `.env.staging.local`, `.env.staging.server`), `public/assets/aistudio/`, and `dist-staging/`, allowing only `.env.example` and `.env.staging.example` to be committed.

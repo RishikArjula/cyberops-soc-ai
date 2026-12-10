@@ -154,7 +154,7 @@ async function runServerTests() {
     const resRoot = await fetch(`${prodBaseUrl}/`);
     assert(resRoot.status === 200, 'Test 17: Production GET / returns HTTP 200');
     const rootHtml = await resRoot.text();
-    assert(rootHtml.includes('<title>AI SOC Alert Triage and Incident Response Platform</title>'), 'Test 18: Root response serves index.html with platform title');
+    assert(rootHtml.includes('<title>Kryptrion — AI Security Operations Platform</title>'), 'Test 18: Root response serves index.html with platform title');
 
     // Test 19: Deep client-side SPA route falls back to index.html
     const resDeepRoute = await fetch(`${prodBaseUrl}/investigations/ALT-2026-1049`);

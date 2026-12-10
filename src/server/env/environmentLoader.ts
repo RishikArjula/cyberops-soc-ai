@@ -101,6 +101,17 @@ export interface StagingParityValidationResult {
   error?: string;
 }
 
+export interface DefaultParityValidationResult {
+  ok: boolean;
+  configured: boolean;
+  resolvedUrl?: string;
+  supabaseUrl?: string;
+  viteSupabaseUrl?: string;
+  projectRef?: string;
+  reason?: 'invalid' | 'parity_mismatch';
+  error?: string;
+}
+
 /**
  * Normalizes and validates a Supabase URL using the same strict rules as Stage 1I-A.
  */
@@ -431,8 +442,76 @@ export function loadViteStagingClientEnv(options?: {
 }
 
 /**
+ * Validates frontend/backend Supabase URL parity in default/production mode.
+ * - Preserves unconfigured offline development/demo mode when neither URL is set.
+ * - Validates SUPABASE_URL and VITE_SUPABASE_URL when configured without echoing raw secret-bearing values.
+ * - Fails closed when SUPABASE_URL and VITE_SUPABASE_URL point to different normalized origins.
+ */
+export function validateDefaultUrlParity(
+  env: Record<string, string | undefined> = process.env
+): DefaultParityValidationResult {
+  const rawServerUrl = env.SUPABASE_URL?.trim() || '';
+  const rawClientUrl = env.VITE_SUPABASE_URL?.trim() || '';
+
+  if (!rawServerUrl && !rawClientUrl) {
+    return {
+      ok: true,
+      configured: false,
+    };
+  }
+
+  const normalizedServerUrl = rawServerUrl ? normalizeAndValidateSupabaseUrl(rawServerUrl) : null;
+  const normalizedClientUrl = rawClientUrl ? normalizeAndValidateSupabaseUrl(rawClientUrl) : null;
+
+  if (rawServerUrl && !normalizedServerUrl) {
+    return {
+      ok: false,
+      configured: false,
+      reason: 'invalid',
+      error: '[KRYPTRION Env Error] Configured SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (rawClientUrl && !normalizedClientUrl) {
+    return {
+      ok: false,
+      configured: false,
+      reason: 'invalid',
+      error: '[KRYPTRION Env Error] Configured VITE_SUPABASE_URL is invalid.',
+    };
+  }
+
+  if (normalizedServerUrl && normalizedClientUrl && normalizedServerUrl !== normalizedClientUrl) {
+    return {
+      ok: false,
+      configured: false,
+      reason: 'parity_mismatch',
+      error: `[KRYPTRION Env Error] Frontend/backend Supabase URL mismatch: SUPABASE_URL ("${normalizedServerUrl}") does not match VITE_SUPABASE_URL ("${normalizedClientUrl}").`,
+    };
+  }
+
+  const resolvedUrl = (normalizedServerUrl || normalizedClientUrl)!;
+  let projectRef: string | undefined;
+  try {
+    const parsed = new URL(resolvedUrl);
+    projectRef = parsed.hostname.split('.')[0]?.toLowerCase() || undefined;
+  } catch {
+    projectRef = undefined;
+  }
+
+  return {
+    ok: true,
+    configured: true,
+    resolvedUrl,
+    supabaseUrl: normalizedServerUrl || undefined,
+    viteSupabaseUrl: normalizedClientUrl || undefined,
+    projectRef,
+  };
+}
+
+/**
  * Server initialization helper: loads environment files according to KRYPTRION_ENV
- * and enforces staging parity & fail-closed checks when staging is selected.
+ * and enforces URL parity & fail-closed checks for both default/production and staging modes.
  */
 export function prepareServerEnvironment(options?: {
   env?: Record<string, string | undefined>;
@@ -449,6 +528,11 @@ export function prepareServerEnvironment(options?: {
     const parity = validateStagingUrlParity(targetEnv, { requireConfigured: true });
     if (!parity.ok) {
       throw new Error(parity.error || '[KRYPTRION Staging Error] Invalid staging server configuration.');
+    }
+  } else {
+    const parity = validateDefaultUrlParity(targetEnv);
+    if (!parity.ok) {
+      throw new Error(parity.error || '[KRYPTRION Env Error] Invalid Supabase URL configuration.');
     }
   }
 

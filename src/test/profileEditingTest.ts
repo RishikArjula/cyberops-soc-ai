@@ -161,17 +161,18 @@ const adminDashboardPath = path.resolve(process.cwd(), 'src/components/admin/Pla
 const adminDashboardCode = fs.readFileSync(adminDashboardPath, 'utf8');
 
 assert(
-  adminDashboardCode.includes("targetUser.title === 'Pending Operator'"),
+  adminDashboardCode.includes("p.title === 'Pending Operator'"),
   'PlatformAdminDashboard inspects if existing title is "Pending Operator"'
 );
 assert(
-  adminDashboardCode.includes('updatePayload.title = ROLE_METADATA[assignedRole].label;'),
+  adminDashboardCode.includes("p.title === 'Pending Operator' ? ROLE_METADATA[assignedRole].label : p.title"),
   'PlatformAdminDashboard replaces title only when it equals "Pending Operator"'
 );
-console.log('  [PASS] Test 12: Admin approval updates title to role label if targetUser.title is "Pending Operator"');
+console.log('  [PASS] Test 12: Admin approval updates title to role label if existing title is "Pending Operator"');
 
 assert(
-  !adminDashboardCode.includes('updatePayload.title = targetUser.title'),
+  !adminDashboardCode.includes('title: targetUser.title') &&
+    !adminDashboardCode.includes('updatePayload.title = targetUser.title'),
   'PlatformAdminDashboard does not overwrite genuine custom titles'
 );
 console.log('  [PASS] Test 13: Admin approval preserves existing custom titles without unconditional overwrite');

@@ -869,7 +869,7 @@ async function runCopilotBackendTests() {
     assert(!('maxConcurrency' in bodyStatusAnalyst), 'Test 88: "maxConcurrency" is strictly absent from SOC Analyst status response');
     assert(!('trackedUsers' in bodyStatusAnalyst), 'Test 89: "trackedUsers" is strictly absent from SOC Analyst status response');
     assert(
-      Object.keys(bodyStatusAnalyst).sort().join(',') === 'modelConfigured,role,status',
+      Object.keys(bodyStatusAnalyst).sort().join(',') === 'model,modelConfigured,role,status',
       'Test 90: SOC Analyst status payload is strictly restricted to minimal status fields'
     );
 
@@ -886,7 +886,7 @@ async function runCopilotBackendTests() {
     assert(!('maxConcurrency' in bodyStatusEngineer), 'Test 96: "maxConcurrency" is strictly absent from Security Engineer status response');
     assert(!('trackedUsers' in bodyStatusEngineer), 'Test 97: "trackedUsers" is strictly absent from Security Engineer status response');
     assert(
-      Object.keys(bodyStatusEngineer).sort().join(',') === 'modelConfigured,role,status',
+      Object.keys(bodyStatusEngineer).sort().join(',') === 'model,modelConfigured,role,status',
       'Test 98: Security Engineer status payload is strictly restricted to minimal status fields'
     );
 
@@ -903,7 +903,7 @@ async function runCopilotBackendTests() {
     assert(!('maxConcurrency' in bodyStatusIt), 'Test 104: "maxConcurrency" is strictly absent from IT Operations status response');
     assert(!('trackedUsers' in bodyStatusIt), 'Test 105: "trackedUsers" is strictly absent from IT Operations status response');
     assert(
-      Object.keys(bodyStatusIt).sort().join(',') === 'modelConfigured,role,status',
+      Object.keys(bodyStatusIt).sort().join(',') === 'model,modelConfigured,role,status',
       'Test 106: IT Operations status payload is strictly restricted to minimal status fields'
     );
 
@@ -1407,7 +1407,7 @@ async function runCopilotBackendTests() {
           'Test 159: Metrics strictly absent from SOC Analyst status response'
         );
         assert(
-          Object.keys(statusAnalystBody).sort().join(',') === 'modelConfigured,role,status',
+          Object.keys(statusAnalystBody).sort().join(',') === 'model,modelConfigured,role,status',
           'Test 160: Status response has minimal fields only'
         );
 

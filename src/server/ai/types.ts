@@ -22,6 +22,7 @@ export interface RetrievedKnowledgeRecord {
     | 'it_operations_knowledge'
     | 'alerts'
     | 'incident_tasks'
+    | 'audit_logs'
     | 'mitre_catalog';
   techniqueId?: string;
   title: string;
@@ -33,14 +34,22 @@ export interface CopilotChatRequest {
   prompt: string;
   contextType?: CopilotContextType | 'auto';
   entityId?: string;
+  hostName?: string;
 }
 
 export interface DetectedIntentMeta {
   category: CopilotContextType;
   confidence: 'high' | 'medium' | 'low';
   extractedEntityId?: string;
+  extractedHostName?: string;
   reason: string;
 }
+
+export type CopilotEvidenceStatus =
+  | 'sufficient'
+  | 'no_rag_knowledge'
+  | 'record_not_found'
+  | 'insufficient_or_conflicting';
 
 export interface CopilotChatResponse {
   response: string;
@@ -55,6 +64,8 @@ export interface CopilotChatResponse {
   detectedIntent?: DetectedIntentMeta;
   retrievedKnowledgeCount?: number;
   retrievedCitations?: string[];
+  evidenceStatus?: CopilotEvidenceStatus;
+  requestId?: string;
 }
 
 export interface AssembledContext {
@@ -62,6 +73,7 @@ export interface AssembledContext {
   assembledContent: string;
   redactedFields: string[];
   retrievedRecords?: RetrievedKnowledgeRecord[];
+  evidenceStatus?: CopilotEvidenceStatus;
 }
 
 export interface CopilotBaseStatusResponse {
@@ -80,3 +92,23 @@ export interface CopilotAdminStatusResponse extends CopilotBaseStatusResponse {
 }
 
 export type CopilotStatusResponse = CopilotBaseStatusResponse | CopilotAdminStatusResponse;
+
+// ============================================================================
+// Internal Server-Side External RAG Backend Contracts (POST /api/v1/chat)
+// ============================================================================
+
+export interface ExternalRagRequest {
+  question: string;
+}
+
+export interface ExternalRagSource {
+  source: string;
+  page: number | string;
+}
+
+export interface ExternalRagResponse {
+  answer: string;
+  sources: ExternalRagSource[];
+  retrieved_chunks: number;
+}
+

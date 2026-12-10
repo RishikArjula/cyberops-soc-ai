@@ -7,6 +7,7 @@ import { MitreTactic, MitreTechnique, MitreMitigation, MitreDefenseCoverage } fr
 import { ResponseActionType, AuditLogEntry, IncidentTask } from './types/audit';
 
 import { getRepositories } from './repositories';
+import { getInitialAuthCallbackSnapshot } from './lib/supabaseClient';
 import { DeterministicTriageService } from './services/deterministicTriageService';
 import { AuthorizationService } from './services/authorizationService';
 
@@ -21,6 +22,7 @@ import { FeaturesPage } from './components/public/FeaturesPage';
 import { AboutPage } from './components/public/AboutPage';
 import { ContactPage } from './components/public/ContactPage';
 import { LoginPage } from './components/public/LoginPage';
+import { ResetPasswordPage } from './components/public/ResetPasswordPage';
 
 // Operational & Domain Components
 import { WorkspaceView } from './components/layout/AppSidebar';
@@ -35,6 +37,7 @@ import { SecurityEngineerDashboard } from './components/security-engineer/Securi
 import { SecurityEngineerOverviewPage } from './components/security-engineer/SecurityEngineerOverviewPage';
 import { ITOperationsDashboard } from './components/it-operations/ITOperationsDashboard';
 import { PlatformAdminDashboard } from './components/admin/PlatformAdminDashboard';
+import { PlatformIntelligenceDashboard } from './components/admin/PlatformIntelligenceDashboard';
 import { AuditLogViewer } from './components/audit/AuditLogViewer';
 import { SocAnalystKnowledgeRecord, fetchSocAnalystKnowledge } from './services/knowledgeService';
 import { SocAnalystWorkspace, SocKnowledgeView } from './components/analyst/SocAnalystWorkspace';
@@ -52,7 +55,16 @@ const STORAGE_IN_WORKSPACE = 'cyberops_soc_in_workspace';
 const STORAGE_WORKSPACE_VIEW = 'cyberops_soc_workspace_view';
 const STORAGE_PUBLIC_ROUTE = 'cyberops_soc_public_route';
 
-const VALID_PUBLIC_ROUTES: PublicRoute[] = ['home', 'features', 'about', 'contact', 'login', 'register'];
+const VALID_PUBLIC_ROUTES: PublicRoute[] = [
+  'home',
+  'features',
+  'about',
+  'contact',
+  'login',
+  'register',
+  'forgot-password',
+  'reset-password',
+];
 
 const VALID_WORKSPACE_VIEWS: WorkspaceView[] = [
   'seceng_overview',
@@ -72,25 +84,41 @@ const VALID_WORKSPACE_VIEWS: WorkspaceView[] = [
   'tasks',
   'audit',
   'admin',
+  'platform_intelligence',
   'profile',
 ];
+
+const isResetPasswordPathname = (pathnameStr: string): boolean => {
+  const cleanPath = (pathnameStr || '').trim().toLowerCase();
+  return cleanPath === '/reset-password' || cleanPath === '/reset-password/';
+};
 
 const parsePublicRouteFromHash = (hashStr: string): PublicRoute | null => {
   if (!hashStr) return null;
   const hashWithoutPrefix = hashStr.replace(/^#\/?/, '').trim();
-  const routeName = hashWithoutPrefix.split(/[?&#]/)[0].toLowerCase().trim();
+  const lowerHash = hashWithoutPrefix.toLowerCase();
+  const routeName = lowerHash.split(/[?&#]/)[0].trim();
+
+  if (
+    routeName === 'reset-password' ||
+    lowerHash.includes('type=recovery') ||
+    lowerHash.includes('reset-password')
+  ) {
+    return 'reset-password';
+  }
+
   if (VALID_PUBLIC_ROUTES.includes(routeName as PublicRoute)) {
     return routeName as PublicRoute;
   }
-  // If hash contains authentication, recovery, or verification tokens, route to login component
+
+  // If hash contains other authentication or verification tokens, route to login component
   if (
-    hashWithoutPrefix.includes('access_token=') ||
-    hashWithoutPrefix.includes('token_hash=') ||
-    hashWithoutPrefix.includes('type=signup') ||
-    hashWithoutPrefix.includes('type=recovery') ||
-    hashWithoutPrefix.includes('error_code=') ||
-    hashWithoutPrefix.includes('error=') ||
-    hashWithoutPrefix.includes('reset-password')
+    lowerHash.includes('access_token=') ||
+    lowerHash.includes('token_hash=') ||
+    lowerHash.includes('type=signup') ||
+    lowerHash.includes('error_code=') ||
+    lowerHash.includes('error=') ||
+    lowerHash.includes('code=')
   ) {
     return 'login';
   }
@@ -106,8 +134,58 @@ const parseWorkspaceViewFromHash = (hashStr: string): WorkspaceView | null => {
   return null;
 };
 
+const hasBootRecoveryCallback = (): boolean => {
+  const boot = getInitialAuthCallbackSnapshot();
+  if (boot && (boot.hasRecoveryType || boot.hasRecoveryRoute)) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  if (isResetPasswordPathname(window.location.pathname || '')) {
+    return true;
+  }
+  const search = (window.location.search || '').toLowerCase();
+  const hash = (window.location.hash || '').toLowerCase();
+  return (
+    search.includes('type=recovery') ||
+    hash.includes('type=recovery') ||
+    hash.includes('reset-password')
+  );
+};
+
+const hasBootAuthCallback = (): boolean => {
+  if (hasBootRecoveryCallback()) {
+    return true;
+  }
+  const boot = getInitialAuthCallbackSnapshot();
+  if (
+    boot &&
+    (boot.hasAuthError ||
+      boot.hasRecoveryType ||
+      boot.hasRecoveryRoute ||
+      boot.hasAccessToken ||
+      boot.tokenHash ||
+      boot.code)
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const search = window.location.search || '';
+  return (
+    search.includes('token_hash=') ||
+    search.includes('type=signup') ||
+    search.includes('type=recovery') ||
+    search.includes('error_code=') ||
+    search.includes('error=') ||
+    search.includes('error_description=') ||
+    search.includes('code=')
+  );
+};
+
 const getInitialInWorkspace = (): boolean => {
   if (typeof window === 'undefined') return false;
+  if (hasBootAuthCallback()) {
+    return false;
+  }
   const fromPublicHash = parsePublicRouteFromHash(window.location.hash);
   if (fromPublicHash) {
     return false;
@@ -142,16 +220,18 @@ const getInitialWorkspaceView = (): WorkspaceView => {
 
 const getInitialPublicRoute = (): PublicRoute => {
   if (typeof window !== 'undefined') {
-    const search = window.location.search || '';
-    if (
-      search.includes('token_hash=') ||
-      search.includes('type=signup') ||
-      search.includes('error_code=') ||
-      search.includes('error=') ||
-      search.includes('code=')
-    ) {
+    if (hasBootRecoveryCallback()) {
+      try {
+        sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, 'reset-password');
+        sessionStorage.removeItem(STORAGE_IN_WORKSPACE);
+      } catch {}
+      return 'reset-password';
+    }
+
+    if (hasBootAuthCallback()) {
       try {
         sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, 'login');
+        sessionStorage.removeItem(STORAGE_IN_WORKSPACE);
       } catch {}
       return 'login';
     }
@@ -180,11 +260,19 @@ const getInitialPublicRoute = (): PublicRoute => {
 };
 
 function AppContent() {
-  const { currentUser, isAuthenticated, isAuthReady, logout } = useAuth();
+  const {
+    currentUser,
+    isAuthenticated,
+    isAuthReady,
+    isPasswordRecovery,
+    cancelPasswordRecovery,
+    logout,
+  } = useAuth();
 
   // Navigation states
   const [inWorkspace, setInWorkspace] = useState<boolean>(getInitialInWorkspace);
   const [publicRoute, setPublicRoute] = useState<PublicRoute>(getInitialPublicRoute);
+  const [postResetSuccessMessage, setPostResetSuccessMessage] = useState<string | null>(null);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(getInitialWorkspaceView);
   const [auditFilterAlertId, setAuditFilterAlertId] = useState<string | undefined>(undefined);
   const [alertsError, setAlertsError] = useState<string | null>(null);
@@ -893,23 +981,33 @@ function AppContent() {
   }, [alerts]);
 
   // Unified public navigation handler with immediate scroll-to-top and browser history sync
-  const handlePublicNavigate = useCallback((route: PublicRoute) => {
-    setPublicRoute(route);
-    try {
-      sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, route);
-    } catch {}
-    if (['home', 'features', 'about', 'contact', 'login', 'register'].includes(route)) {
-      setInWorkspace(false);
-    }
-    if (typeof window !== 'undefined') {
-      if (window.location.hash !== `#${route}`) {
-        window.history.pushState({ route }, '', `#${route}`);
+  const handlePublicNavigate = useCallback(
+    (route: PublicRoute) => {
+      if (isPasswordRecovery && route !== 'reset-password') {
+        cancelPasswordRecovery().catch(() => {});
       }
-      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      if (document.documentElement) document.documentElement.scrollTop = 0;
-      if (document.body) document.body.scrollTop = 0;
-    }
-  }, []);
+      setPublicRoute(route);
+      try {
+        sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, route);
+      } catch {}
+      if (VALID_PUBLIC_ROUTES.includes(route)) {
+        setInWorkspace(false);
+      }
+      if (typeof window !== 'undefined') {
+        const targetPath = isResetPasswordPathname(window.location.pathname)
+          ? '/'
+          : window.location.pathname;
+        const targetUrl = `${targetPath}#${route}`;
+        if (window.location.hash !== `#${route}` || targetPath !== window.location.pathname) {
+          window.history.pushState({ route }, '', targetUrl);
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        if (document.documentElement) document.documentElement.scrollTop = 0;
+        if (document.body) document.body.scrollTop = 0;
+      }
+    },
+    [isPasswordRecovery, cancelPasswordRecovery]
+  );
 
   // Listen to browser Back/Forward (popstate/hashchange) navigation
   useEffect(() => {
@@ -917,16 +1015,27 @@ function AppContent() {
       if (typeof window === 'undefined') return;
       const rawHash = window.location.hash;
       const search = window.location.search || '';
+      const pathname = window.location.pathname || '';
       const publicRouteFromHash = parsePublicRouteFromHash(rawHash);
       const workspaceViewFromHash = parseWorkspaceViewFromHash(rawHash);
+      const isRecoveryUrl =
+        isResetPasswordPathname(pathname) ||
+        search.toLowerCase().includes('type=recovery') ||
+        rawHash.toLowerCase().includes('type=recovery') ||
+        rawHash.toLowerCase().includes('reset-password');
       const hasAuthSearch =
         search.includes('token_hash=') ||
         search.includes('type=signup') ||
+        search.includes('type=recovery') ||
         search.includes('error_code=') ||
+        search.includes('error=') ||
+        search.includes('error_description=') ||
         search.includes('code=');
 
-      if (publicRouteFromHash || hasAuthSearch) {
-        const targetRoute = publicRouteFromHash || 'login';
+      if (isRecoveryUrl || publicRouteFromHash || hasAuthSearch) {
+        const targetRoute: PublicRoute = isRecoveryUrl
+          ? 'reset-password'
+          : publicRouteFromHash || 'login';
         setPublicRoute(targetRoute);
         try {
           sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, targetRoute);
@@ -934,7 +1043,7 @@ function AppContent() {
         } catch {}
         setInWorkspace(false);
       } else if (workspaceViewFromHash) {
-        if (isAuthenticated && currentUser && isApprovedOperator) {
+        if (isAuthenticated && currentUser && isApprovedOperator && !isPasswordRecovery) {
           if (AuthorizationService.isViewAuthorized(currentUser.role, workspaceViewFromHash)) {
             setInWorkspace(true);
             setWorkspaceView(workspaceViewFromHash);
@@ -955,30 +1064,47 @@ function AppContent() {
             window.history.replaceState({ view: defView }, '', `#${defView}`);
           }
         } else {
-          // Unauthenticated or unapproved: fail closed to login
+          // Unauthenticated, unapproved, or active recovery: fail closed to login or reset-password
           setInWorkspace(false);
-          setPublicRoute('login');
+          const failClosedRoute: PublicRoute = isPasswordRecovery ? 'reset-password' : 'login';
+          setPublicRoute(failClosedRoute);
           try {
-            sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, 'login');
+            sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, failClosedRoute);
           } catch {}
-          window.history.replaceState({ route: 'login' }, '', '#login');
+          window.history.replaceState({ route: failClosedRoute }, '', `#${failClosedRoute}`);
         }
       } else if (rawHash && rawHash !== '#' && rawHash !== '') {
         // Unknown hash route handling
-        if (isAuthenticated && currentUser && isApprovedOperator) {
+        if (isAuthenticated && currentUser && isApprovedOperator && !isPasswordRecovery) {
           const defView = AuthorizationService.getDefaultViewForRole(currentUser.role) as WorkspaceView;
           setInWorkspace(true);
           setWorkspaceView(defView);
           window.history.replaceState({ view: defView }, '', `#${defView}`);
         } else {
           setInWorkspace(false);
-          setPublicRoute('home');
-          window.history.replaceState({ route: 'home' }, '', '#home');
+          const fallbackRoute: PublicRoute = isPasswordRecovery ? 'reset-password' : 'home';
+          setPublicRoute(fallbackRoute);
+          window.history.replaceState(
+            { route: fallbackRoute },
+            '',
+            `#${fallbackRoute}`
+          );
         }
       } else {
         const wasInWorkspace = sessionStorage.getItem(STORAGE_IN_WORKSPACE) === 'true';
-        if (wasInWorkspace && isAuthenticated && currentUser && isApprovedOperator) {
+        const savedPublicRoute = sessionStorage.getItem(STORAGE_PUBLIC_ROUTE);
+        if (isPasswordRecovery) {
+          setInWorkspace(false);
+          setPublicRoute('reset-password');
+        } else if (wasInWorkspace && isAuthenticated && currentUser && isApprovedOperator) {
           setInWorkspace(true);
+        } else if (
+          savedPublicRoute &&
+          VALID_PUBLIC_ROUTES.includes(savedPublicRoute as PublicRoute)
+        ) {
+          // Preserve active public route when GoTrueClient clears window.location.hash after callback
+          setInWorkspace(false);
+          setPublicRoute(savedPublicRoute as PublicRoute);
         } else {
           setInWorkspace(false);
           setPublicRoute('home');
@@ -995,7 +1121,19 @@ function AppContent() {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
     };
-  }, [isAuthenticated, currentUser, isApprovedOperator]);
+  }, [isAuthenticated, currentUser, isApprovedOperator, isPasswordRecovery]);
+
+  // Keep user on dedicated ResetPasswordPage whenever a password recovery session is active
+  useEffect(() => {
+    if (isPasswordRecovery) {
+      setInWorkspace(false);
+      setPublicRoute('reset-password');
+      try {
+        sessionStorage.removeItem(STORAGE_IN_WORKSPACE);
+        sessionStorage.setItem(STORAGE_PUBLIC_ROUTE, 'reset-password');
+      } catch {}
+    }
+  }, [isPasswordRecovery]);
 
   // Ensure scroll position resets whenever publicRoute or inWorkspace transitions
   useEffect(() => {
@@ -1096,8 +1234,8 @@ function AppContent() {
     );
   }
 
-  // If in Workspace and authenticated with approved role:
-  if (inWorkspace && isAuthenticated && currentUser && isApprovedOperator) {
+  // If in Workspace and authenticated with approved role (and not in active password recovery):
+  if (inWorkspace && isAuthenticated && currentUser && isApprovedOperator && !isPasswordRecovery) {
     // Explicit Role-to-View Authorization Guard:
     // Unauthorized views must NEVER render merely because workspaceView was manipulated.
     const isAuthorized = AuthorizationService.isViewAuthorized(currentUser.role, workspaceView);
@@ -1140,6 +1278,13 @@ function AppContent() {
         {effectiveView === 'admin' && currentUser.role === 'super_admin' && (
           <PlatformAdminDashboard currentUser={currentUser} />
         )}
+
+        {effectiveView === 'platform_intelligence' &&
+          currentUser.role === 'super_admin' &&
+          currentUser.accountStatus === 'approved' &&
+          AuthorizationService.isViewAuthorized(currentUser.role, 'platform_intelligence') && (
+            <PlatformIntelligenceDashboard currentUser={currentUser} />
+          )}
 
         {currentUser.role === 'soc_analyst' &&
           [
@@ -1304,6 +1449,18 @@ function AppContent() {
           <UserProfilePage
             currentUser={currentUser}
             onLogout={logout}
+            onReturnToDashboard={() => {
+              const defView = AuthorizationService.getDefaultViewForRole(
+                currentUser.role
+              ) as WorkspaceView;
+              setWorkspaceView(defView);
+              try {
+                sessionStorage.setItem(STORAGE_WORKSPACE_VIEW, defView);
+              } catch {}
+              if (typeof window !== 'undefined' && window.location.hash !== `#${defView}`) {
+                window.history.pushState({ view: defView }, '', `#${defView}`);
+              }
+            }}
           />
         )}
 
@@ -1429,9 +1586,31 @@ function AppContent() {
 
       {publicRoute === 'contact' && <ContactPage />}
 
-      {(publicRoute === 'login' || publicRoute === 'register') && (
+      {publicRoute === 'reset-password' && (
+        <ResetPasswordPage
+          onNavigate={handlePublicNavigate}
+          onResetComplete={(signInMessage) => {
+            setPostResetSuccessMessage(signInMessage);
+            handlePublicNavigate('login');
+          }}
+        />
+      )}
+
+      {(publicRoute === 'login' ||
+        publicRoute === 'register' ||
+        publicRoute === 'forgot-password') && (
         <LoginPage
-          initialMode={publicRoute === 'register' ? 'register' : 'signin'}
+          initialMode={
+            isPasswordRecovery
+              ? 'reset_password'
+              : publicRoute === 'register'
+              ? 'register'
+              : publicRoute === 'forgot-password'
+              ? 'forgot_password'
+              : 'signin'
+          }
+          initialSuccessMessage={postResetSuccessMessage}
+          onClearInitialSuccessMessage={() => setPostResetSuccessMessage(null)}
           onLoginSuccess={handleLoginSuccess}
           onNavigate={handlePublicNavigate}
         />

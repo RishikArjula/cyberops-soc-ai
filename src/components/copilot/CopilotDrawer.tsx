@@ -33,10 +33,57 @@ import {
   Bookmark,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { isSupabaseConfigured } from '../../lib/supabaseClient';
 import { UserRole, ROLE_METADATA } from '../../types/auth';
 import { CopilotContextType } from '../../server/ai/types';
+import { partitionCitationsBySource } from '../../server/ai/copilotResponseFormatter';
 import { useCopilot } from '../../hooks/useCopilot';
+import { CopilotApiError } from '../../services/copilotClientService';
 import { CopilotMarkdown } from './CopilotMarkdown';
+
+interface CopilotErrorPresentation {
+  title: string;
+  isTemporary: boolean;
+}
+
+function getCopilotErrorPresentation(error: CopilotApiError): CopilotErrorPresentation {
+  switch (error.code) {
+    case 'RATE_LIMIT_EXCEEDED':
+    case 'USER_CONCURRENCY_LIMIT_REACHED':
+    case 'DUPLICATE_REQUEST_IN_FLIGHT':
+      return { title: 'Request Temporarily Throttled', isTemporary: true };
+    case 'QUOTA_EXHAUSTED':
+      return { title: 'AI Service Quota Reached', isTemporary: false };
+    case 'CIRCUIT_OPEN':
+    case 'COPILOT_UNAVAILABLE':
+    case 'RAG_UNAVAILABLE':
+    case 'UPSTREAM_UNAVAILABLE':
+    case 'UPSTREAM_NETWORK_ERROR':
+    case 'CONCURRENCY_LIMIT_REACHED':
+    case 'NETWORK_FAILURE':
+      return { title: 'AI Service Temporarily Unavailable', isTemporary: true };
+    case 'MODEL_TIMEOUT':
+    case 'RAG_TIMEOUT':
+    case 'REQUEST_TIMEOUT':
+      return { title: 'AI Service Timed Out', isTemporary: true };
+    case 'UPSTREAM_BAD_GATEWAY':
+    case 'RAG_MALFORMED_RESPONSE':
+    case 'EMPTY_MODEL_RESPONSE':
+    case 'EMPTY_RESPONSE':
+      return { title: 'Temporary Upstream Response Error', isTemporary: true };
+    case 'ACCESS_DENIED':
+    case 'RAG_ACCESS_DENIED':
+    case 'GEMINI_PERMISSION_DENIED':
+    case 'ACCOUNT_NOT_APPROVED':
+      return { title: 'Access Restricted', isTemporary: false };
+    case 'UNAUTHENTICATED':
+    case 'RAG_AUTH_FAILED':
+    case 'GEMINI_AUTH_FAILED':
+      return { title: 'Authentication Required', isTemporary: false };
+    default:
+      return { title: `Request Error: ${error.code}`, isTemporary: false };
+  }
+}
 
 interface CopilotDrawerProps {
   isOpen: boolean;
@@ -165,6 +212,8 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
   const userRole = currentUser?.role || 'soc_analyst';
   const roleMeta = ROLE_METADATA[userRole];
   const suggestions = ROLE_PROMPT_SUGGESTIONS[userRole] || [];
+  const isDemoModeActive = !isSupabaseConfigured();
+  const isDemoModeAuthError = statusError?.code === 'DEMO_MODE_AUTHENTICATION_UNAVAILABLE';
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -280,16 +329,28 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
           )}
         </div>
 
-        {/* Status Error Banner */}
-        {statusError && (
-          <div className="px-4 py-2 bg-rose-950/50 border-b border-rose-800/60 flex items-start space-x-2 text-rose-300 text-xs">
+        {/* Offline Demo Mode Guidance or Status Error Banner */}
+        {(isDemoModeAuthError || (isDemoModeActive && statusError)) ? (
+          <div className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/60 flex items-start space-x-2 text-amber-900 dark:text-amber-200 text-xs">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                AI Copilot Offline (DEMO_MODE_AUTHENTICATION_UNAVAILABLE)
+              </p>
+              <p className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                Offline development demo mode does not provide server-verifiable session tokens. Live Supabase authentication with an approved operator account is required to query KRYPTRION Copilot.
+              </p>
+            </div>
+          </div>
+        ) : statusError ? (
+          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-800/60 flex items-start space-x-2 text-rose-800 dark:text-rose-300 text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
               <p className="font-medium">Copilot Service Alert ({statusError.code})</p>
-              <p className="text-[11px] text-rose-300/80">{statusError.message}</p>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300/80">{statusError.message}</p>
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* Messages Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -381,47 +442,124 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
                   >
                     {isUser ? (
                       <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>
-                    ) : msg.error ? (
-                      <div className="space-y-1.5 text-rose-300">
-                        <div className="flex items-center space-x-1.5 font-semibold text-rose-400">
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                          <span>Request Error: {msg.error.code} (HTTP {msg.error.status})</span>
-                        </div>
-                        <p className="text-[11px] leading-relaxed text-rose-200/90">{msg.error.message}</p>
-                        {msg.error.retryAfterSeconds && (
-                          <p className="text-[10px] text-amber-300">
-                            Retry after: {msg.error.retryAfterSeconds} seconds
+                    ) : msg.error ? (() => {
+                      const presentation = getCopilotErrorPresentation(msg.error);
+                      const isTemp = presentation.isTemporary;
+                      return (
+                        <div
+                          className={`space-y-1.5 ${
+                            isTemp
+                              ? 'text-amber-800 dark:text-amber-200'
+                              : 'text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          <div
+                            className={`flex items-center space-x-1.5 font-semibold ${
+                              isTemp
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {isTemp ? (
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>
+                              {presentation.title} ({msg.error.code}
+                              {msg.error.status > 0 ? ` • HTTP ${msg.error.status}` : ''})
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[11px] leading-relaxed ${
+                              isTemp
+                                ? 'text-amber-800/90 dark:text-amber-200/90'
+                                : 'text-rose-700/90 dark:text-rose-200/90'
+                            }`}
+                          >
+                            {msg.error.code === 'DEMO_MODE_AUTHENTICATION_UNAVAILABLE'
+                              ? 'Live Supabase authentication with an approved account is required. Local demo personas cannot bypass server-side verification.'
+                              : msg.error.message}
                           </p>
-                        )}
-                      </div>
-                    ) : (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
+                            {msg.error.retryAfterSeconds && (
+                              <span className="font-medium text-amber-700 dark:text-amber-300">
+                                Retry after: {msg.error.retryAfterSeconds} seconds
+                              </span>
+                            )}
+                            {msg.error.requestId && (
+                              <span className="font-mono text-slate-500 dark:text-slate-400">
+                                Ref: {msg.error.requestId}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })() : (
                       <div className="space-y-2">
+                        {/* Mandatory Human-in-the-Loop Verification Badge */}
+                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700/60">
+                          <span className="inline-flex items-center gap-1 text-[9px] font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700/70">
+                            <Shield className="w-2.5 h-2.5 shrink-0" />
+                            <span>AI ADVISORY — VERIFY BEFORE ACTION</span>
+                          </span>
+                        </div>
+
                         <CopilotMarkdown content={msg.text} />
 
-                        {/* Evidence Citations Pill Row (Phase 2 RAG) */}
-                        {msg.retrievedCitations && msg.retrievedCitations.length > 0 && (
-                          <div className="pt-2 border-t border-slate-700/60">
-                            <div className="flex items-center space-x-1 text-[10px] text-cyan-400 mb-1">
-                              <Bookmark className="w-3 h-3" />
-                              <span className="font-semibold uppercase tracking-wider">Grounding Evidence Citations:</span>
+                        {/* Evidence Citations Grouped by Source Type (Live Operational vs RAG Knowledge) */}
+                        {msg.retrievedCitations && msg.retrievedCitations.length > 0 && (() => {
+                          const { liveOperational, ragKnowledge } = partitionCitationsBySource(
+                            msg.retrievedCitations
+                          );
+                          return (
+                            <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 space-y-1.5">
+                              <div className="flex items-center space-x-1 text-[10px] text-cyan-700 dark:text-cyan-400">
+                                <Bookmark className="w-3 h-3" />
+                                <span className="font-semibold uppercase tracking-wider">Grounding Evidence Citations:</span>
+                              </div>
+                              {liveOperational.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                                    Live Operational Evidence
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {liveOperational.map((citation, citIdx) => (
+                                      <span
+                                        key={`live-${citIdx}-${citation}`}
+                                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                      >
+                                        {citation}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {ragKnowledge.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="block text-[9px] font-semibold uppercase tracking-wider text-cyan-700 dark:text-cyan-400">
+                                    Knowledge Base (RAG) Evidence
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ragKnowledge.map((citation, citIdx) => (
+                                      <span
+                                        key={`rag-${citIdx}-${citation}`}
+                                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/90 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800"
+                                      >
+                                        {citation}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                            <div className="flex flex-wrap gap-1">
-                              {msg.retrievedCitations.map((citation, citIdx) => (
-                                <span
-                                  key={citIdx}
-                                  className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/90 text-cyan-300 border border-cyan-800"
-                                >
-                                  {citation}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {/* Advisory Disclaimer */}
                         {msg.disclaimer && (
-                          <div className="pt-2 border-t border-slate-700/60 text-[10px] text-slate-400 flex items-start space-x-1">
-                            <Info className="w-3 h-3 shrink-0 mt-0.5 text-cyan-400" />
+                          <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 text-[10px] text-slate-500 dark:text-slate-400 flex items-start space-x-1">
+                            <Info className="w-3 h-3 shrink-0 mt-0.5 text-cyan-600 dark:text-cyan-400" />
                             <span>{msg.disclaimer}</span>
                           </div>
                         )}

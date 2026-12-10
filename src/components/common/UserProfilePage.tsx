@@ -4,6 +4,7 @@ import {
   ROLE_METADATA,
   ROLE_PERMISSIONS,
   UpdateProfileInput,
+  MIN_PASSWORD_LENGTH,
   validateProfileInput,
   validatePasswordStrength,
   validateChangePasswordInput,
@@ -58,6 +59,7 @@ import {
 interface UserProfilePageProps {
   currentUser: UserProfile;
   onLogout: () => Promise<void>;
+  onReturnToDashboard?: () => void;
 }
 
 export interface AccountActivityPaginationState {
@@ -113,6 +115,7 @@ export function reduceAccountActivityPagination(
 export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   currentUser,
   onLogout,
+  onReturnToDashboard,
 }) => {
   const {
     updateProfile,
@@ -496,7 +499,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     setIsChangingPassword(true);
 
     try {
-      const res = await changePassword(currentPassword, newPassword);
+      const res = await changePassword(currentPassword, newPassword, confirmNewPassword);
       if (res.success) {
         setCurrentPassword('');
         setNewPassword('');
@@ -1013,13 +1016,24 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
               )}
               <span>{passwordFeedback.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setPasswordFeedback(null)}
-              className="text-[11px] underline cursor-pointer shrink-0 ml-2"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3 shrink-0 ml-2">
+              {passwordFeedback.type === 'success' && onReturnToDashboard && (
+                <button
+                  type="button"
+                  onClick={onReturnToDashboard}
+                  className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 underline cursor-pointer"
+                >
+                  Return to Dashboard
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPasswordFeedback(null)}
+                className="text-[11px] underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -1084,7 +1098,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                   autoComplete="new-password"
                   required
                   disabled={isChangingPassword}
-                  placeholder="Minimum 12 characters"
+                  placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
                   aria-describedby="password-strength-meter password-requirements-list"
                   className="w-full px-3 py-1.5 pr-9 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-purple-500 dark:focus:ring-cyan-400 transition disabled:opacity-60"
                 />

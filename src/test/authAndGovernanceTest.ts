@@ -25,7 +25,15 @@ import {
   AccessDeniedError,
   MIN_PASSWORD_LENGTH,
   validatePasswordStrength,
+  validateResetPasswordInput,
 } from '../types/auth';
+import {
+  isRecoveryAccessToken,
+  isRecoverySession,
+  sanitizePasswordResetError,
+  executePasswordRecoveryRequest,
+  bindSupabaseAuthLifecycle,
+} from '../context/AuthContext';
 import { LocalAuditLogRepository } from '../repositories/local/LocalAuditLogRepository';
 import { SupabaseAuditLogRepository } from '../repositories/supabase/SupabaseAuditLogRepository';
 import {
@@ -35,6 +43,7 @@ import {
   migrateStorageMode,
   clearAllAuthStorage,
   scopedAuthStorageAdapter,
+  extractInitialAuthCallbackSnapshot,
   STORAGE_MODE_KEY,
   AUTH_STORAGE_KEY,
 } from '../lib/supabaseClient';
@@ -62,7 +71,7 @@ async function runAuthAndGovernanceTests() {
   // =========================================================================
   console.log('-- Group 1: Registration Validation & Duplicate Email Handling --');
 
-  // Test 1: Registration password policy enforces shared 12-character complexity rules
+  // Test 1: Registration password policy enforces shared 8-character minimum + complexity rules
   function validateRegistration(email: string, pass: string, fullName: string) {
     if (!email || !pass || !fullName) return { valid: false, error: 'All fields required' };
     const strength = validatePasswordStrength(pass);
@@ -71,17 +80,21 @@ async function runAuthAndGovernanceTests() {
   }
 
   assert(
-    MIN_PASSWORD_LENGTH === 12 &&
-      validateRegistration('user@soc.internal', 'short', 'Test Operator').valid === false,
-    'Registration rejects passwords under 12 characters'
+    MIN_PASSWORD_LENGTH === 8 &&
+      validateRegistration('user@soc.internal', 'Ab1!xyz', 'Test Operator').valid === false,
+    'Registration rejects 7-character passwords (under 8 characters)'
   );
   assert(
     validateRegistration('user@soc.internal', 'weakpassword12', 'Test Operator').valid === false,
     'Registration rejects passwords lacking uppercase or special characters'
   );
   assert(
+    validateRegistration('user@soc.internal', 'Abcd12!9', 'Test Operator').valid === true,
+    'Registration accepts compliant exact 8-character password'
+  );
+  assert(
     validateRegistration('user@soc.internal', 'securePass2026!', 'Test Operator').valid === true,
-    'Registration accepts compliant passwords with 12 or more characters'
+    'Registration accepts compliant passwords with > 8 characters'
   );
 
   // Test 2: Detect duplicate email via empty identities array (Supabase email confirmation behavior)
@@ -778,22 +791,27 @@ async function runAuthAndGovernanceTests() {
     'Recovery response is perfectly neutral: identical output regardless of account existence'
   );
 
-  // Test 8.3: Password reset validation rules aligned with shared 12-char security policy
-  function validateNewPassword(pass: string, confirm: string): { valid: boolean; error?: string } {
-    const strength = validatePasswordStrength(pass);
-    if (!strength.valid) {
-      return { valid: false, error: strength.error };
-    }
-    if (pass !== confirm) {
-      return { valid: false, error: 'Passwords do not match. Please re-enter your confirmation password.' };
-    }
-    return { valid: true };
-  }
-
-  assert(validateNewPassword('Short!1', 'Short!1').valid === false, 'Password reset rejects passwords under 12 characters');
-  assert(validateNewPassword('weakpassword12', 'weakpassword12').valid === false, 'Password reset rejects passwords missing uppercase or special characters');
-  assert(validateNewPassword('ValidPassword123!', 'MismatchedPassword123!').valid === false, 'Password reset rejects mismatched confirmation');
-  assert(validateNewPassword('ValidPassword123!', 'ValidPassword123!').valid === true, 'Password reset accepts valid matching compliant passwords >= 12 chars');
+  // Test 8.3: Password reset validation rules aligned with shared 8-char minimum + complexity policy
+  assert(
+    validateResetPasswordInput({ newPassword: 'Ab1!xyz', confirmNewPassword: 'Ab1!xyz' }).valid === false,
+    'Password reset rejects 7-character passwords (under 8 characters)'
+  );
+  assert(
+    validateResetPasswordInput({ newPassword: 'weakpassword12', confirmNewPassword: 'weakpassword12' }).valid === false,
+    'Password reset rejects passwords missing uppercase or special characters'
+  );
+  assert(
+    validateResetPasswordInput({ newPassword: 'Abcd12!9', confirmNewPassword: 'Abcd12!9' }).valid === true,
+    'Password reset accepts exact 8-character valid matching passwords'
+  );
+  assert(
+    validateResetPasswordInput({ newPassword: 'ValidPassword123!', confirmNewPassword: 'MismatchedPassword123!' }).valid === false,
+    'Password reset rejects mismatched confirmation'
+  );
+  assert(
+    validateResetPasswordInput({ newPassword: 'ValidPassword123!', confirmNewPassword: 'ValidPassword123!' }).valid === true,
+    'Password reset accepts valid matching compliant passwords > 8 chars'
+  );
 
   // Test 8.4: Zero-Trust Account Authorization Gating after Password Reset
   // Password recovery alone must NEVER bypass account status checks or grant workspace access to unapproved users
@@ -920,17 +938,277 @@ async function runAuthAndGovernanceTests() {
     'Successful password update completes before recovery-session cleanup or sign-out occurs'
   );
 
-  // Test 8.9: Expired and invalid recovery links are handled safely
-  function parseRecoveryUrl(urlOrHash: string): { isExpired: boolean; isRecovery: boolean } {
-    return {
-      isExpired: urlOrHash.includes('error_code=otp_expired') || urlOrHash.includes('access_denied'),
-      isRecovery: urlOrHash.includes('type=recovery') || urlOrHash.includes('reset-password'),
+  // Test 8.9: Expired, invalid, and double-hash recovery links are handled safely
+  const expiredSnap = extractInitialAuthCallbackSnapshot(
+    '',
+    '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'
+  );
+  assert(
+    expiredSnap.hasAuthError === true &&
+      expiredSnap.errorCode === 'otp_expired' &&
+      expiredSnap.hasRecoveryType === false &&
+      expiredSnap.hasRecoveryRoute === false,
+    'URL with error_code=otp_expired is flagged as auth error and does NOT trigger recovery mode'
+  );
+
+  const expiredWithResetHash = extractInitialAuthCallbackSnapshot(
+    '',
+    '#reset-password&error=access_denied&error_code=otp_expired'
+  );
+  assert(
+    expiredWithResetHash.hasAuthError === true &&
+      expiredWithResetHash.hasRecoveryRoute === false,
+    'Error callback with reset-password still suppresses recovery mode so error banner is not overwritten'
+  );
+
+  const validSnap = extractInitialAuthCallbackSnapshot(
+    '',
+    '#access_token=jwt123&refresh_token=ref123&type=recovery'
+  );
+  assert(
+    validSnap.hasRecoveryType === true &&
+      validSnap.hasAccessToken === true &&
+      validSnap.hasAuthError === false,
+    'Valid recovery hash is identified as recovery state'
+  );
+
+  const doubleHashSnap = extractInitialAuthCallbackSnapshot(
+    '',
+    '#reset-password#access_token=jwt123&refresh_token=ref123&type=recovery'
+  );
+  assert(
+    doubleHashSnap.hasRecoveryType === true &&
+      doubleHashSnap.hasRecoveryRoute === true &&
+      doubleHashSnap.hasAccessToken === true &&
+      doubleHashSnap.hasAuthError === false,
+    'Double-hash callback (#reset-password#access_token=...&type=recovery) parses cleanly'
+  );
+
+  const tokenHashQuerySnap = extractInitialAuthCallbackSnapshot(
+    '?token_hash=pkce_hash_999&type=recovery',
+    ''
+  );
+  assert(
+    tokenHashQuerySnap.tokenHash === 'pkce_hash_999' &&
+      tokenHashQuerySnap.type === 'recovery' &&
+      tokenHashQuerySnap.hasRecoveryType === true,
+    'Query-based token_hash recovery link extracts tokenHash and recovery type'
+  );
+
+  // Test 8.9b: Recovery JWT detection & approved-user workspace isolation regression test
+  const makeTestJwt = (amrMethods: Array<string | { method: string }>) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ sub: 'approved-user-1', amr: amrMethods })).toString('base64url');
+    return `${header}.${payload}.sig`;
+  };
+  const recoveryJwt = makeTestJwt([{ method: 'recovery' }]);
+  const passwordJwt = makeTestJwt([{ method: 'password' }]);
+
+  assert(
+    isRecoveryAccessToken(recoveryJwt) === true &&
+      isRecoverySession({ access_token: recoveryJwt }) === true &&
+      isRecoveryAccessToken(passwordJwt) === false &&
+      isRecoverySession({ access_token: passwordJwt }) === false,
+    'isRecoveryAccessToken/isRecoverySession distinguishes recovery JWTs from normal password JWTs'
+  );
+
+  // Simulate approved user opening recovery link -> getSession & INITIAL_SESSION must NOT sync them into workspace
+  {
+    const state: {
+      user: UserProfile | null;
+      recoveryFlag: boolean;
+      authReady: boolean;
+    } = {
+      user: { ...DEMO_PERSONAS.soc_analyst },
+      recoveryFlag: false,
+      authReady: false,
     };
+    let profileFetchCount = 0;
+    let authChangeHandler: ((event: string, session: any) => void) | undefined;
+    const genRef = { current: 0 };
+
+    const mockSupabaseClient = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => {
+              profileFetchCount++;
+              return {
+                data: {
+                  id: 'approved-user-1',
+                  email: 'analyst@soc.internal',
+                  name: 'Approved Analyst',
+                  role: 'soc_analyst',
+                  account_status: 'approved',
+                },
+                error: null,
+              };
+            },
+          }),
+        }),
+      }),
+      auth: {
+        getSession: async () => ({
+          data: {
+            session: {
+              access_token: recoveryJwt,
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+              user: { id: 'approved-user-1' },
+            },
+          },
+        }),
+        onAuthStateChange: (cb: (event: string, session: any) => void) => {
+          authChangeHandler = cb;
+          return { data: { subscription: { unsubscribe: () => {} } } };
+        },
+        signOut: async () => ({ error: null }),
+      },
+    };
+
+    const unsub = bindSupabaseAuthLifecycle({
+      client: mockSupabaseClient,
+      sessionGenerationRef: genRef,
+      setCurrentUser: (u) => {
+        state.user = u;
+      },
+      setSessionExpiresAt: () => {},
+      setIsAuthReady: (r) => {
+        state.authReady = r;
+      },
+      setIsPasswordRecovery: (rec) => {
+        state.recoveryFlag = rec;
+      },
+      clearStoredDemo: () => {},
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Also fire INITIAL_SESSION + PASSWORD_RECOVERY with recovery session
+    const triggerAuthChange = authChangeHandler as ((event: string, session: any) => void) | undefined;
+    if (triggerAuthChange) {
+      triggerAuthChange('INITIAL_SESSION', {
+        access_token: recoveryJwt,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: 'approved-user-1' },
+      });
+      triggerAuthChange('PASSWORD_RECOVERY', {
+        access_token: recoveryJwt,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: 'approved-user-1' },
+      });
+    }
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert(
+      Boolean(triggerAuthChange) &&
+        state.recoveryFlag === true &&
+        state.user === null &&
+        state.authReady === true &&
+        profileFetchCount === 0,
+      'Approved user opening recovery link stays isolated in password recovery (no workspace login / auto-redirect)'
+    );
+    unsub();
   }
-  const expiredLink = parseRecoveryUrl('#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired');
-  assert(expiredLink.isExpired === true, 'URL with error_code=otp_expired is identified as expired link');
-  const validLink = parseRecoveryUrl('#access_token=jwt123&refresh_token=ref123&type=recovery');
-  assert(validLink.isRecovery === true && validLink.isExpired === false, 'Valid recovery hash is identified as recovery state');
+
+  // Test 8.9c: Forgot Password email request (invalid email, success, neutral error, rate limit, network failure)
+  {
+    const invalidEmailRes = await executePasswordRecoveryRequest({
+      email: 'not-an-email',
+      redirectTo: 'https://kryptrion.app/#reset-password',
+      authClient: null,
+      isConfigured: true,
+      isOfflineDemoMode: false,
+    });
+    assert(
+      invalidEmailRes.success === false && Boolean(invalidEmailRes.error?.includes('valid enterprise email')),
+      'Forgot Password rejects invalid email address'
+    );
+
+    const invalidIncompleteEmail = await executePasswordRecoveryRequest({
+      email: 'operator@',
+      redirectTo: 'https://kryptrion.app/#reset-password',
+      authClient: null,
+      isConfigured: true,
+      isOfflineDemoMode: false,
+    });
+    assert(
+      invalidIncompleteEmail.success === false,
+      'Forgot Password rejects incomplete email missing domain'
+    );
+
+    let capturedEmailArg = '';
+    let capturedRedirectArg: string | undefined;
+    const okEmailRes = await executePasswordRecoveryRequest({
+      email: '  Operator@Kryptrion.SOC ',
+      redirectTo: 'https://kryptrion.app/#reset-password',
+      authClient: {
+        resetPasswordForEmail: async (email, opts) => {
+          capturedEmailArg = email;
+          capturedRedirectArg = opts?.redirectTo;
+          return { data: {}, error: null };
+        },
+      },
+      isConfigured: true,
+      isOfflineDemoMode: false,
+    });
+    assert(
+      okEmailRes.success === true &&
+        capturedEmailArg === 'operator@kryptrion.soc' &&
+        capturedRedirectArg === 'https://kryptrion.app/#reset-password',
+      'Forgot Password normalizes email, sends canonical reset-password redirectTo, and succeeds'
+    );
+
+    const rateLimitRes = await executePasswordRecoveryRequest({
+      email: 'operator@kryptrion.soc',
+      redirectTo: 'https://kryptrion.app/#reset-password',
+      authClient: {
+        resetPasswordForEmail: async () => ({
+          error: { message: 'For security purposes, rate limit exceeded', status: 429 },
+        }),
+      },
+      isConfigured: true,
+      isOfflineDemoMode: false,
+    });
+    assert(
+      rateLimitRes.success === false && Boolean(rateLimitRes.error?.includes('Too many recovery requests')),
+      'Forgot Password surfaces clear sanitized rate-limit error'
+    );
+
+    const networkErrRes = await executePasswordRecoveryRequest({
+      email: 'operator@kryptrion.soc',
+      redirectTo: 'https://kryptrion.app/#reset-password',
+      authClient: {
+        resetPasswordForEmail: async () => {
+          throw new Error('Failed to fetch https://secret.supabase.co/auth/v1/recover');
+        },
+      },
+      isConfigured: true,
+      isOfflineDemoMode: false,
+    });
+    assert(
+      networkErrRes.success === false &&
+        Boolean(networkErrRes.error?.includes('connection')) &&
+        !networkErrRes.error?.includes('supabase.co'),
+      'Forgot Password handles network error cleanly without leaking backend URLs'
+    );
+  }
+
+  // Test 8.9d: Password reset error sanitization & LoginPage/App.tsx post-reset navigation invariants
+  assert(
+    sanitizePasswordResetError({ message: 'Auth session missing!', status: 400 }).includes('invalid or has expired') &&
+      sanitizePasswordResetError({ message: 'New password should be different from the old password', status: 422 }).includes('must differ') &&
+      sanitizePasswordResetError(new Error('Failed to fetch https://secret.supabase.co')).includes('connection') &&
+      !sanitizePasswordResetError(new Error('Failed to fetch https://secret.supabase.co')).includes('supabase.co'),
+    'sanitizePasswordResetError maps expired sessions, same-password errors, and network failures without exposing secrets'
+  );
+
+  const appCode = fs.readFileSync(path.resolve(__dirname, '../App.tsx'), 'utf8');
+  assert(
+    appCode.includes('!isPasswordRecovery') &&
+      appCode.includes("initialMode={") &&
+      appCode.includes("'reset_password'"),
+    'App.tsx blocks workspace entry and routes LoginPage to reset_password during active password recovery'
+  );
 
   // Test 8.10: Verify exact approved tagline and description across files
   const approvedTagline = 'See the Threat. Understand the Risk. Respond Smarter.';
@@ -984,6 +1262,14 @@ async function runAuthAndGovernanceTests() {
   assert(
     !loginCode.includes('style={{ border: "2px solid red"') && !loginCode.includes('rounded-full border-red'),
     'LoginPage.tsx has no red drawn circle or annotation markup around title'
+  );
+  assert(
+    loginCode.includes('!isPasswordRecovery &&') &&
+      loginCode.includes("mode !== 'reset_password'") &&
+      loginCode.includes('verifyRecoveryOtp') &&
+      loginCode.includes('cancelPasswordRecovery') &&
+      loginCode.includes("window.location.pathname + '#login'"),
+    'LoginPage.tsx guards workspace redirect during reset, verifies token_hash recovery OTPs, and redirects cleanly to #login on reset completion'
   );
 
   console.log(`\n=== COMPLETED: ${passed} of ${passed + failed} AUTH & GOVERNANCE TESTS PASSED ===\n`);

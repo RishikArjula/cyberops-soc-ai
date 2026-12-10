@@ -87,6 +87,7 @@ const secEngForbidden = [
   'itops_mitigations',
   'tasks',
   'admin',
+  'platform_intelligence',
   'investigations',
   'playbooks',
 ];
@@ -124,6 +125,7 @@ const itOpsForbidden = [
   'seceng_overview',
   'mitre',
   'admin',
+  'platform_intelligence',
   'investigations',
   'playbooks',
 ];
@@ -136,7 +138,7 @@ for (const view of itOpsForbidden) {
 console.log('✓ IT Operations permissions preserved exactly.');
 
 // Super Admin
-const superAdminAuthorized = ['admin', 'audit', 'profile'];
+const superAdminAuthorized = ['admin', 'platform_intelligence', 'audit', 'profile'];
 for (const view of superAdminAuthorized) {
   assert(
     AuthorizationService.isViewAuthorized('super_admin', view),
@@ -211,6 +213,7 @@ const rawNavItems: Array<{
   authorizedRoles: UserRole[];
 }> = [
   { id: 'admin', label: () => 'Platform Administration', authorizedRoles: ['super_admin'] },
+  { id: 'platform_intelligence', label: () => 'Platform Intelligence', authorizedRoles: ['super_admin'] },
   { id: 'overview', label: () => 'SOC Analytics Overview', authorizedRoles: ['soc_analyst'] },
   { id: 'strategies', label: () => 'Detection Strategy Analytics', authorizedRoles: ['soc_analyst'] },
   { id: 'analytics', label: () => 'Analytic Analytics', authorizedRoles: ['soc_analyst'] },
@@ -273,10 +276,10 @@ assert(
 );
 
 const superAdminNav = getVisibleNav('super_admin');
-assert(superAdminNav.length === 2, `Expected 2 nav items for super_admin, got ${superAdminNav.length}`);
+assert(superAdminNav.length === 3, `Expected 3 nav items for super_admin, got ${superAdminNav.length}`);
 assert(
   JSON.stringify(superAdminNav.map((i) => i.id).sort()) ===
-    JSON.stringify(['admin', 'audit'].sort()),
+    JSON.stringify(['admin', 'platform_intelligence', 'audit'].sort()),
   'super_admin nav items mismatch'
 );
 

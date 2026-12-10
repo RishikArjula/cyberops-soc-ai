@@ -33,9 +33,39 @@ export interface WorkspaceViewDefinition {
 export const ALL_WORKSPACE_VIEWS: WorkspaceViewDefinition[] = [
   {
     id: 'overview',
-    name: 'SOC Overview',
+    name: 'SOC Analytics Overview',
     category: 'Operations',
-    description: 'Executive triage metrics, SLA posture, and live incident stream.',
+    description: 'Cross-dimensional telemetry posture and SOC Analyst operational landing view.',
+  },
+  {
+    id: 'strategies',
+    name: 'Detection Strategy Analytics',
+    category: 'Operations',
+    description: 'Technique coverage and detection strategy blueprints for SOC Analysts.',
+  },
+  {
+    id: 'analytics',
+    name: 'Analytic Analytics',
+    category: 'Operations',
+    description: 'SIEM and EDR detection rule analytics and coverage posture.',
+  },
+  {
+    id: 'log_sources',
+    name: 'Log Source Analytics',
+    category: 'Operations',
+    description: 'Telemetry data feeds and technique mappings for SOC Analysts.',
+  },
+  {
+    id: 'data_components',
+    name: 'Data Component Analytics',
+    category: 'Operations',
+    description: 'Observable telemetry elements and data component context.',
+  },
+  {
+    id: 'mitre_explorer',
+    name: 'MITRE ATT&CK Explorer',
+    category: 'Operations',
+    description: 'Enterprise tactics, techniques, and defensive mappings for SOC Analysts.',
   },
   {
     id: 'alerts',
@@ -56,10 +86,34 @@ export const ALL_WORKSPACE_VIEWS: WorkspaceViewDefinition[] = [
     description: 'Standard containment procedures and simulated remediation.',
   },
   {
+    id: 'seceng_overview',
+    name: 'Security Engineer Overview',
+    category: 'Engineering',
+    description: 'MITRE technique and mitigation reference posture landing view.',
+  },
+  {
     id: 'mitre',
     name: 'Threat Intel (MITRE)',
     category: 'Engineering',
     description: 'Enterprise tactics, defensive coverage matrix, and rule gaps.',
+  },
+  {
+    id: 'itops_overview',
+    name: 'IT Operations Overview',
+    category: 'Operations',
+    description: 'Computing platform coverage and defensive posture landing view.',
+  },
+  {
+    id: 'itops_techniques',
+    name: 'Technique & Platform Explorer',
+    category: 'Operations',
+    description: 'ATT&CK techniques categorized by computing environment.',
+  },
+  {
+    id: 'itops_mitigations',
+    name: 'Mitigation Explorer',
+    category: 'Operations',
+    description: 'Preventative mitigations and protected infrastructure techniques.',
   },
   {
     id: 'tasks',
@@ -84,6 +138,12 @@ export const ALL_WORKSPACE_VIEWS: WorkspaceViewDefinition[] = [
     name: 'Platform Administration',
     category: 'Governance',
     description: 'User registration approvals, tenant diagnostics, and isolation policy.',
+  },
+  {
+    id: 'platform_intelligence',
+    name: 'Platform Intelligence',
+    category: 'Governance',
+    description: 'Aggregated cross-dataset operational intelligence summary for Super Admins.',
   },
 ];
 
@@ -290,7 +350,7 @@ export const AccessControlMatrix: React.FC = () => {
                 Workspace View Authorization
               </h3>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                10 VIEWS
+                {ALL_WORKSPACE_VIEWS.length} VIEWS
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -568,7 +628,7 @@ export const AccessControlMatrix: React.FC = () => {
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-1 text-xs font-mono">
                 <div className="flex justify-between text-slate-600 dark:text-slate-400">
                   <span>Views Authorized:</span>
-                  <span className="font-bold text-slate-900 dark:text-slate-100">{viewCount} / 10</span>
+                  <span className="font-bold text-slate-900 dark:text-slate-100">{viewCount} / {ALL_WORKSPACE_VIEWS.length}</span>
                 </div>
                 <div className="flex justify-between text-slate-600 dark:text-slate-400">
                   <span>Capabilities:</span>

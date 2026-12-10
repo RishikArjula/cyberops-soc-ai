@@ -6,7 +6,7 @@
  * Supports automatic intent detection and evidence citations.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   CopilotContextType,
@@ -42,6 +42,8 @@ export interface UseCopilotProps {
   initialEntityId?: string;
 }
 
+const DUPLICATE_SUBMIT_DEBOUNCE_MS = 500;
+
 export function useCopilot({
   initialContextType = 'general_soc',
   initialEntityId,
@@ -57,6 +59,20 @@ export function useCopilot({
   // Active context state
   const [contextType, setContextType] = useState<CopilotContextType>(initialContextType);
   const [entityId, setEntityId] = useState<string | undefined>(initialEntityId);
+
+  // Synchronous guards preventing duplicate submissions from rapid double-clicks / Enter presses
+  const inFlightRef = useRef(false);
+  const lastSubmissionRef = useRef<{ key: string; at: number } | null>(null);
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
+
+  // Abort any active chat request on unmount
+  useEffect(() => {
+    return () => {
+      activeAbortControllerRef.current?.abort();
+      activeAbortControllerRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
 
   // Sync context when props change
   useEffect(() => {
@@ -81,6 +97,8 @@ export function useCopilot({
         setStatusError({
           status: err.status,
           code: err.code,
+          errorCategory: err.errorCategory,
+          requestId: err.requestId,
           message: err.message,
           retryAfterSeconds: err.retryAfterSeconds,
           requiredPermission: err.requiredPermission,
@@ -117,9 +135,24 @@ export function useCopilot({
       contextOverride?: { contextType?: CopilotContextType; entityId?: string }
     ) => {
       const cleanPrompt = promptText.trim();
-      if (!cleanPrompt || isLoading) return;
+      if (!cleanPrompt || isLoading || inFlightRef.current) return;
 
       const activeEntity = contextOverride?.entityId !== undefined ? contextOverride.entityId : entityId;
+      const submitKey = `${contextOverride?.contextType || 'auto'}|${activeEntity || ''}|${cleanPrompt.toLowerCase()}`;
+      const now = Date.now();
+      if (
+        lastSubmissionRef.current &&
+        lastSubmissionRef.current.key === submitKey &&
+        now - lastSubmissionRef.current.at < DUPLICATE_SUBMIT_DEBOUNCE_MS
+      ) {
+        return;
+      }
+
+      inFlightRef.current = true;
+      lastSubmissionRef.current = { key: submitKey, at: now };
+
+      const abortController = new AbortController();
+      activeAbortControllerRef.current = abortController;
 
       const userMessageId = `msg-usr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const userMessage: CopilotMessage = {
@@ -143,7 +176,11 @@ export function useCopilot({
       };
 
       try {
-        const responseData: CopilotChatResponse = await sendCopilotMessage(requestPayload);
+        const responseData: CopilotChatResponse = await sendCopilotMessage(
+          requestPayload,
+          undefined,
+          { signal: abortController.signal }
+        );
 
         const rawText = (responseData.response || responseData.text || '').trim();
 
@@ -158,6 +195,8 @@ export function useCopilot({
             error: {
               status: 502,
               code: 'EMPTY_RESPONSE',
+              errorCategory: 'bad_gateway',
+              requestId: responseData.requestId,
               message: 'The AI Copilot returned an empty advisory response. Please retry your query.',
             },
           };
@@ -182,11 +221,17 @@ export function useCopilot({
 
         setMessages((prev) => [...prev, assistantMessage]);
       } catch (err: unknown) {
+        if (err instanceof CopilotClientError && err.code === 'REQUEST_ABORTED') {
+          return;
+        }
+
         let errorPayload: CopilotApiError;
         if (err instanceof CopilotClientError) {
           errorPayload = {
             status: err.status,
             code: err.code,
+            errorCategory: err.errorCategory,
+            requestId: err.requestId,
             message: err.message,
             retryAfterSeconds: err.retryAfterSeconds,
             requiredPermission: err.requiredPermission,
@@ -195,6 +240,7 @@ export function useCopilot({
           errorPayload = {
             status: 500,
             code: 'CLIENT_UNKNOWN_ERROR',
+            errorCategory: 'internal',
             message: err instanceof Error ? err.message : 'Unexpected client error during model dispatch.',
           };
         }
@@ -211,6 +257,10 @@ export function useCopilot({
 
         setMessages((prev) => [...prev, errorMessage]);
       } finally {
+        if (activeAbortControllerRef.current === abortController) {
+          activeAbortControllerRef.current = null;
+        }
+        inFlightRef.current = false;
         setIsLoading(false);
       }
     },

@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  ReactNode,
+} from 'react';
 import {
   UserProfile,
   UserRole,
@@ -30,6 +38,9 @@ import {
   setStorageMode,
   migrateStorageMode,
   clearAllAuthStorage,
+  extractInitialAuthCallbackSnapshot,
+  getInitialAuthCallbackSnapshot,
+  InitialAuthCallbackSnapshot,
   AUTH_STORAGE_KEY,
   StorageMode,
 } from '../lib/supabaseClient';
@@ -59,13 +70,23 @@ export interface AuthContextType {
   loginWithCredentials: (email: string, password: string, rememberMe?: boolean) => Promise<LoginResult>;
   register: (email: string, password: string, fullName: string) => Promise<RegisterResult>;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
-  updatePassword: (newPassword: string) => Promise<PasswordResetResult>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<ChangePasswordResult>;
+  updatePassword: (
+    newPassword: string,
+    confirmNewPassword?: string
+  ) => Promise<PasswordResetResult>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+    confirmNewPassword?: string
+  ) => Promise<ChangePasswordResult>;
   updateProfile: (input: UpdateProfileInput) => Promise<UpdateProfileResult>;
   uploadAvatar: (file: File) => Promise<AvatarUploadResult>;
   removeAvatar: () => Promise<AvatarRemoveResult>;
   isPasswordRecovery: boolean;
   setIsPasswordRecovery: (val: boolean) => void;
+  cancelPasswordRecovery: () => Promise<void>;
+  verifyRecoveryOtp: (tokenHash: string) => Promise<{ success: boolean; error?: string }>;
+  exchangeRecoveryCode: (code: string) => Promise<{ success: boolean; error?: string }>;
   sessionMetadata: SessionMetadata | null;
   signOutOtherSessions: () => Promise<SessionActionResult>;
   signOutAllSessions: () => Promise<void>;
@@ -97,6 +118,25 @@ export function getCanonicalRedirectUrl(route: string): string | undefined {
   }
   const cleanRoute = route.replace(/^[#/]+/, '');
   return `${baseOrigin}/#${cleanRoute}`;
+}
+
+/**
+ * Resolves the clean path-based password reset redirect URL (`${origin}/reset-password`)
+ * so Supabase Auth can append `#access_token=...&type=recovery` or `?code=...` without
+ * hash-fragment collisions (`/#reset-password#access_token=...`).
+ */
+export function getPasswordResetRedirectUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const explicitAppUrl = (import.meta.env?.VITE_APP_URL as string | undefined)?.trim();
+  let baseOrigin = window.location.origin;
+  if (explicitAppUrl) {
+    try {
+      baseOrigin = new URL(explicitAppUrl).origin;
+    } catch {
+      baseOrigin = window.location.origin;
+    }
+  }
+  return `${baseOrigin}/reset-password`;
 }
 
 export const ACCOUNT_ACTIVITY_REQUEST_TIMEOUT_MS = 5000;
@@ -487,6 +527,548 @@ export async function executeSignOutOtherSessions(params: {
   }
 }
 
+function decodeJwtPayloadSegment(token: string): Record<string, unknown> | null {
+  try {
+    const parts = token.trim().split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+    let jsonStr: string | null = null;
+    if (typeof atob === 'function') {
+      jsonStr = atob(padded);
+    } else if (typeof Buffer !== 'undefined') {
+      jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+    }
+    if (!jsonStr) return null;
+    const parsed = JSON.parse(jsonStr);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const RECOVERY_SESSION_MARKER_KEY = 'cyberops_soc_recovery_session_v1';
+const NON_RECOVERY_AMR_METHODS = new Set([
+  'password',
+  'magiclink',
+  'oauth',
+  'anonymous',
+  'sso/saml',
+  'web3',
+]);
+
+interface VerifiedRecoverySessionMarker {
+  userId?: string;
+  sessionId?: string;
+  expiresAt?: number;
+}
+
+/**
+ * Extracts normalized `amr` authentication methods from a Supabase JWT payload
+ * (client routing/isolation helper only; server verifies JWT cryptographically).
+ */
+export function extractAccessTokenAmrMethods(accessToken?: string | null): string[] {
+  if (!accessToken || typeof accessToken !== 'string') return [];
+  const payload = decodeJwtPayloadSegment(accessToken);
+  if (!payload || !Array.isArray(payload.amr)) return [];
+
+  const methods: string[] = [];
+  for (const entry of payload.amr) {
+    if (typeof entry === 'string' && entry.trim()) {
+      methods.push(entry.trim().toLowerCase());
+    } else if (entry && typeof entry === 'object' && 'method' in entry) {
+      const m = String((entry as { method?: unknown }).method ?? '').trim().toLowerCase();
+      if (m) methods.push(m);
+    }
+  }
+  return methods;
+}
+
+function extractRecoverySessionFingerprint(
+  session: { access_token?: string; expires_at?: number; user?: { id?: string } } | null | undefined
+): VerifiedRecoverySessionMarker | null {
+  if (!session?.access_token) return null;
+  const payload = decodeJwtPayloadSegment(session.access_token);
+  const sub = typeof payload?.sub === 'string' ? payload.sub.trim() : undefined;
+  const sessionId =
+    typeof payload?.session_id === 'string' && payload.session_id.trim()
+      ? payload.session_id.trim()
+      : undefined;
+  const userId = session.user?.id || sub;
+  const expiresAt = typeof session.expires_at === 'number' ? session.expires_at : undefined;
+  if (!userId && !sessionId) return null;
+  return { userId, sessionId, expiresAt };
+}
+
+/**
+ * Records non-secret metadata (userId/sessionId/expiresAt — NEVER raw tokens) in
+ * tab-scoped sessionStorage once Supabase confirms a genuine recovery callback
+ * (`PASSWORD_RECOVERY`, `verifyOtp({ type: 'recovery' })`, or recovery PKCE/implicit boot).
+ */
+export function recordVerifiedRecoverySession(
+  session: { access_token?: string; expires_at?: number; user?: { id?: string } } | null | undefined
+): void {
+  if (typeof window === 'undefined') return;
+  const fingerprint = extractRecoverySessionFingerprint(session);
+  if (!fingerprint) return;
+  try {
+    window.sessionStorage?.setItem(RECOVERY_SESSION_MARKER_KEY, JSON.stringify(fingerprint));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function clearVerifiedRecoverySession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.removeItem(RECOVERY_SESSION_MARKER_KEY);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function matchesVerifiedRecoverySession(
+  session: { access_token?: string; expires_at?: number; user?: { id?: string } } | null | undefined
+): boolean {
+  if (typeof window === 'undefined' || !session?.access_token) return false;
+  try {
+    const raw = window.sessionStorage?.getItem(RECOVERY_SESSION_MARKER_KEY);
+    if (!raw) return false;
+    const marker = JSON.parse(raw) as VerifiedRecoverySessionMarker;
+    if (!marker || typeof marker !== 'object') return false;
+    const current = extractRecoverySessionFingerprint(session);
+    if (!current) return false;
+    if (marker.sessionId && current.sessionId) {
+      return marker.sessionId === current.sessionId;
+    }
+    if (marker.userId && current.userId) {
+      return marker.userId === current.userId;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true only when the initial URL snapshot carries an actual recovery callback
+ * (not merely navigating manually to `/reset-password` with no token/code).
+ */
+export function isBootRecoveryCallbackContext(
+  snapshot?: InitialAuthCallbackSnapshot | null
+): boolean {
+  if (!snapshot || snapshot.hasAuthError) return false;
+  return Boolean(
+    snapshot.hasRecoveryType ||
+      (snapshot.hasRecoveryRoute &&
+        (snapshot.hasAccessToken || Boolean(snapshot.tokenHash) || Boolean(snapshot.code)))
+  );
+}
+
+/**
+ * Inspects a Supabase JWT payload's `amr` claim for explicit `'recovery'` method
+ * (client routing safeguard only; cryptographic verification is enforced server-side).
+ */
+export function isRecoveryAccessToken(accessToken?: string | null): boolean {
+  return extractAccessTokenAmrMethods(accessToken).includes('recovery');
+}
+
+export function isRecoverySession(session: { access_token?: string } | null | undefined): boolean {
+  return Boolean(session?.access_token && isRecoveryAccessToken(session.access_token));
+}
+
+/**
+ * Full client-side recovery session verification supporting both explicit `amr: "recovery"`
+ * and real Supabase GoTrue recovery JWTs (`amr: [{ method: "otp" }]`) when backed by
+ * confirmed recovery callback provenance (`PASSWORD_RECOVERY`, `verifyOtp`, PKCE/implicit
+ * recovery callback, or tab-scoped verified recovery marker).
+ *
+ * Security invariant: normal `password`, `magiclink`, `oauth`, `anonymous`, `sso/saml`,
+ * and `web3` sessions are ALWAYS rejected, and expired sessions are ALWAYS rejected.
+ */
+export function isVerifiedRecoverySession(
+  session: { access_token?: string; expires_at?: number; user?: { id?: string } } | null | undefined,
+  options?: { confirmedRecoveryContext?: boolean; nowMs?: number }
+): boolean {
+  if (!session?.access_token) return false;
+  const nowMs = typeof options?.nowMs === 'number' ? options.nowMs : Date.now();
+  if (typeof session.expires_at === 'number' && session.expires_at * 1000 <= nowMs) {
+    return false;
+  }
+
+  if (isRecoverySession(session)) {
+    return true;
+  }
+
+  const amrMethods = extractAccessTokenAmrMethods(session.access_token);
+  if (amrMethods.some((method) => NON_RECOVERY_AMR_METHODS.has(method))) {
+    return false;
+  }
+
+  const confirmedContext = Boolean(options?.confirmedRecoveryContext);
+  const matchesMarker = matchesVerifiedRecoverySession(session);
+  if (!confirmedContext && !matchesMarker) {
+    return false;
+  }
+
+  if (amrMethods.includes('otp')) {
+    return true;
+  }
+
+  return amrMethods.length === 0 && confirmedContext;
+}
+
+export interface RecoveryOtpClient {
+  verifyOtp: (params: {
+    token_hash: string;
+    type: 'recovery';
+  }) => Promise<{ data?: { session?: any } | null; error?: any }>;
+  signOut: (options?: { scope?: 'local' | 'global' | 'others' }) => Promise<{ error?: any }>;
+}
+
+export interface RecoveryCodeExchangeClient {
+  getSession: () => Promise<{ data?: { session?: any } | null; error?: any }>;
+  getUser: (jwt?: string) => Promise<{ data?: { user?: any } | null; error?: any }>;
+  exchangeCodeForSession: (
+    code: string
+  ) => Promise<{ data?: { session?: any } | null; error?: any }>;
+  signOut: (options?: { scope?: 'local' | 'global' | 'others' }) => Promise<{ error?: any }>;
+}
+
+/**
+ * Verifies a single-use Supabase recovery `token_hash` via `verifyOtp({ type: 'recovery' })`.
+ * Accepts genuine Supabase GoTrue recovery sessions (`amr: 'otp'` or `amr: 'recovery'`),
+ * rejects non-recovery login sessions, and never clobbers an unrelated existing user session on error.
+ */
+export async function executeRecoveryOtpVerification(params: {
+  tokenHash: string;
+  authClient: RecoveryOtpClient | null;
+  isConfigured: boolean;
+  isOfflineDemoMode: boolean;
+  onSessionVerified?: (session: any) => void;
+}): Promise<{ success: boolean; error?: string }> {
+  const { tokenHash, authClient, isConfigured, isOfflineDemoMode, onSessionVerified } = params;
+  const cleanHash = typeof tokenHash === 'string' ? tokenHash.trim() : '';
+
+  if (!cleanHash) {
+    return {
+      success: false,
+      error: 'The password recovery link is invalid or has expired. Please request a new link.',
+    };
+  }
+
+  if (!isConfigured || !authClient) {
+    if (isOfflineDemoMode) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      error: 'Authentication service unavailable in unconfigured production mode.',
+    };
+  }
+
+  try {
+    const { data, error } = await authClient.verifyOtp({
+      token_hash: cleanHash,
+      type: 'recovery',
+    });
+
+    if (error || !data?.session) {
+      return {
+        success: false,
+        error: error
+          ? sanitizePasswordResetError(error)
+          : 'The password recovery link is invalid or has expired. Please request a new link.',
+      };
+    }
+
+    if (!isVerifiedRecoverySession(data.session, { confirmedRecoveryContext: true })) {
+      await authClient.signOut({ scope: 'local' }).catch(() => {});
+      return {
+        success: false,
+        error: 'The password recovery link is invalid or has expired. Please request a new link.',
+      };
+    }
+
+    recordVerifiedRecoverySession(data.session);
+    onSessionVerified?.(data.session);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: sanitizePasswordResetError(err),
+    };
+  }
+}
+
+/**
+ * Exchanges a single-use Supabase PKCE recovery `?code=...` safely, handling the
+ * `detectSessionInUrl: true` race where GoTrue may already have exchanged the code on boot.
+ * Always verifies token freshness via `getUser(access_token)` when reusing an existing session,
+ * accepts genuine GoTrue OTP-AMR recovery sessions, and rejects normal password sessions.
+ */
+export async function executeRecoveryCodeExchange(params: {
+  code: string;
+  authClient: RecoveryCodeExchangeClient | null;
+  isConfigured: boolean;
+  isOfflineDemoMode: boolean;
+  onSessionVerified?: (session: any) => void;
+}): Promise<{ success: boolean; error?: string }> {
+  const { code, authClient, isConfigured, isOfflineDemoMode, onSessionVerified } = params;
+  const cleanCode = typeof code === 'string' ? code.trim() : '';
+
+  if (!cleanCode) {
+    return {
+      success: false,
+      error: 'The password recovery link is invalid or has expired. Please request a new link.',
+    };
+  }
+
+  if (!isConfigured || !authClient) {
+    if (isOfflineDemoMode) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      error: 'Authentication service unavailable in unconfigured production mode.',
+    };
+  }
+
+  const verifyReusableRecoverySession = async (): Promise<any | null> => {
+    try {
+      const { data: existingData } = await authClient.getSession();
+      const existingSession = existingData?.session;
+      if (
+        !existingSession?.access_token ||
+        !isVerifiedRecoverySession(existingSession, { confirmedRecoveryContext: true })
+      ) {
+        return null;
+      }
+      const { data: userData, error: userError } = await authClient.getUser(
+        existingSession.access_token
+      );
+      if (userError || !userData?.user) {
+        return null;
+      }
+      return existingSession;
+    } catch {
+      return null;
+    }
+  };
+
+  try {
+    // 1. If GoTrue's detectSessionInUrl already exchanged the PKCE code on boot, reuse it
+    //    after verifying expiry and live server token validity via getUser().
+    const preExchangedSession = await verifyReusableRecoverySession();
+    if (preExchangedSession) {
+      recordVerifiedRecoverySession(preExchangedSession);
+      onSessionVerified?.(preExchangedSession);
+      return { success: true };
+    }
+
+    // 2. Exchange single-use PKCE authorization code once.
+    const { data, error } = await authClient.exchangeCodeForSession(cleanCode);
+    if (error || !data?.session) {
+      // Handle race where GoTrue's concurrent detectSessionInUrl exchanged the code milliseconds earlier.
+      const racedSession = await verifyReusableRecoverySession();
+      if (racedSession) {
+        recordVerifiedRecoverySession(racedSession);
+        onSessionVerified?.(racedSession);
+        return { success: true };
+      }
+
+      return {
+        success: false,
+        error: error
+          ? sanitizePasswordResetError(error)
+          : 'The password recovery link is invalid or has expired. Please request a new link.',
+      };
+    }
+
+    if (!isVerifiedRecoverySession(data.session, { confirmedRecoveryContext: true })) {
+      await authClient.signOut({ scope: 'local' }).catch(() => {});
+      return {
+        success: false,
+        error: 'The password recovery link is invalid or has expired. Please request a new link.',
+      };
+    }
+
+    recordVerifiedRecoverySession(data.session);
+    onSessionVerified?.(data.session);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: sanitizePasswordResetError(err),
+    };
+  }
+}
+
+export function sanitizePasswordResetError(error: unknown): string {
+  const rawMsg = (
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '')
+      : String(error ?? '')
+  ).toLowerCase();
+
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : undefined;
+
+  if (
+    status === 429 ||
+    rawMsg.includes('rate limit') ||
+    rawMsg.includes('too many requests') ||
+    rawMsg.includes('over_email_send_rate_limit')
+  ) {
+    return 'Too many password reset attempts. Please wait a few moments and try again.';
+  }
+
+  if (
+    rawMsg.includes('failed to fetch') ||
+    rawMsg.includes('network') ||
+    rawMsg.includes('timeout') ||
+    rawMsg.includes('fetch')
+  ) {
+    return 'Unable to reach the authentication service. Please check your connection and try again.';
+  }
+
+  if (
+    rawMsg.includes('same password') ||
+    rawMsg.includes('different from the old') ||
+    rawMsg.includes('new password should be different')
+  ) {
+    return 'New password must differ from your current password.';
+  }
+
+  if (
+    rawMsg.includes('weak') ||
+    rawMsg.includes('password should') ||
+    rawMsg.includes('complexity') ||
+    rawMsg.includes('length') ||
+    rawMsg.includes('character') ||
+    rawMsg.includes('at least')
+  ) {
+    return 'Password does not meet security complexity requirements.';
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    rawMsg.includes('jwt') ||
+    rawMsg.includes('session') ||
+    rawMsg.includes('expired') ||
+    rawMsg.includes('otp') ||
+    rawMsg.includes('token') ||
+    rawMsg.includes('not authenticated') ||
+    rawMsg.includes('recovery claim')
+  ) {
+    return 'Password reset session is invalid or has expired. Please request a new recovery link.';
+  }
+
+  return 'Password update failed. The recovery session may have expired.';
+}
+
+export interface PasswordRecoveryRequestClient {
+  resetPasswordForEmail: (
+    email: string,
+    options?: { redirectTo?: string }
+  ) => Promise<{ data?: any; error: any }>;
+}
+
+const VALID_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export async function executePasswordRecoveryRequest(params: {
+  email: string;
+  redirectTo?: string;
+  authClient: PasswordRecoveryRequestClient | null;
+  isConfigured: boolean;
+  isOfflineDemoMode: boolean;
+}): Promise<{ success: boolean; error?: string }> {
+  const { email, redirectTo, authClient, isConfigured, isOfflineDemoMode } = params;
+  const cleanEmail = (typeof email === 'string' ? email : '').trim().toLowerCase();
+
+  if (!cleanEmail || !VALID_EMAIL_PATTERN.test(cleanEmail)) {
+    return { success: false, error: 'Please provide a valid enterprise email address.' };
+  }
+
+  if (!isConfigured || !authClient) {
+    if (isOfflineDemoMode) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      error: 'Password recovery service unavailable in unconfigured production mode.',
+    };
+  }
+
+  try {
+    const { error } = await authClient.resetPasswordForEmail(cleanEmail, {
+      redirectTo,
+    });
+
+    if (error) {
+      const msg = String(error.message ?? '').toLowerCase();
+      const status = typeof error.status === 'number' ? error.status : undefined;
+
+      if (status === 429 || msg.includes('rate limit') || msg.includes('too many requests')) {
+        return {
+          success: false,
+          error: 'Too many recovery requests. Please wait a few moments before trying again.',
+        };
+      }
+
+      if (
+        msg.includes('failed to fetch') ||
+        msg.includes('network') ||
+        msg.includes('timeout') ||
+        msg.includes('fetch')
+      ) {
+        return {
+          success: false,
+          error: 'Unable to reach the authentication service. Please check your connection and try again.',
+        };
+      }
+
+      if (
+        (status !== undefined && status >= 500) ||
+        msg.includes('error sending') ||
+        msg.includes('smtp') ||
+        msg.includes('redirect')
+      ) {
+        return {
+          success: false,
+          error: 'Unable to dispatch password recovery email right now. Please try again shortly.',
+        };
+      }
+
+      // Neutral anti-enumeration confirmation for user-not-found or non-actionable errors
+      return { success: true };
+    }
+
+    return { success: true };
+  } catch (err) {
+    const rawMsg =
+      err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+    if (
+      rawMsg.includes('failed to fetch') ||
+      rawMsg.includes('network') ||
+      rawMsg.includes('timeout') ||
+      rawMsg.includes('fetch')
+    ) {
+      return {
+        success: false,
+        error: 'Unable to reach the authentication service. Please check your connection and try again.',
+      };
+    }
+    return {
+      success: false,
+      error: 'Unable to dispatch password recovery email right now. Please try again shortly.',
+    };
+  }
+}
+
 export interface PasswordChangeAuthClient {
   getSession: () => Promise<{
     data: { session: { user?: { id: string; email?: string | null } } | null };
@@ -743,11 +1325,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [sessionExpiresAt, setSessionExpiresAt] = useState<string | undefined>(undefined);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    const hash = window.location.hash || '';
-    return hash.includes('type=recovery') || hash.includes('reset-password');
+    const liveSnapshot = extractInitialAuthCallbackSnapshot(
+      window.location.search || '',
+      window.location.hash || '',
+      window.location.pathname || ''
+    );
+    const bootSnapshot = getInitialAuthCallbackSnapshot();
+    const snapshot =
+      liveSnapshot.hasAuthError ||
+      isBootRecoveryCallbackContext(liveSnapshot) ||
+      !bootSnapshot
+        ? liveSnapshot
+        : bootSnapshot;
+    return isBootRecoveryCallbackContext(snapshot);
   });
   const sessionGenerationRef = useRef(0);
   const logoutInFlightRef = useRef<Promise<void> | null>(null);
+  const inFlightOtpRef = useRef<{
+    tokenHash: string;
+    promise: Promise<{ success: boolean; error?: string }>;
+  } | null>(null);
+  const inFlightCodeRef = useRef<{
+    code: string;
+    promise: Promise<{ success: boolean; error?: string }>;
+  } | null>(null);
 
   const setRememberMe = (val: boolean): void => {
     setRememberMeState(val);
@@ -943,6 +1544,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return finalizeLoginWithActivity({
           accessToken: data.session?.access_token,
           onAuthenticated: () => {
+            clearVerifiedRecoverySession();
+            setIsPasswordRecovery(false);
             setCurrentUser(userProfile);
             setSessionExpiresAt(extractSessionExpiresAtIso(data.session?.expires_at));
             safeStoreDemo(userProfile);
@@ -1091,57 +1694,32 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const requestPasswordReset = async (
     email: string
   ): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      return { success: false, error: 'Please provide a valid enterprise email address.' };
-    }
-
-    if (!isSupabaseConfigured() || !supabase) {
-      if (isOfflineDemoMode) {
-        // In offline demo mode, simulate successful recovery request
-        return { success: true };
-      }
-      return {
-        success: false,
-        error: 'Password recovery service unavailable in unconfigured production mode.',
-      };
-    }
-
-    const client = supabase;
-    try {
-      const emailRedirectTo = getCanonicalRedirectUrl('reset-password');
-
-      const { error } = await client.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: emailRedirectTo,
-      });
-
-      if (error) {
-        const msg = error.message.toLowerCase();
-        if (msg.includes('rate limit') || msg.includes('too many requests')) {
-          return {
-            success: false,
-            error: 'Too many recovery requests. Please wait a few moments before trying again.',
-          };
-        }
-        // Neutral response for security: do not disclose account presence or internal errors
-        return { success: true };
-      }
-
-      return { success: true };
-    } catch {
-      // Return neutral confirmation to prevent enumeration
-      return { success: true };
-    }
+    const emailRedirectTo = getPasswordResetRedirectUrl();
+    return executePasswordRecoveryRequest({
+      email,
+      redirectTo: emailRedirectTo,
+      authClient: supabase ? supabase.auth : null,
+      isConfigured: isSupabaseConfigured(),
+      isOfflineDemoMode,
+    });
   };
 
   const updatePassword = async (
-    newPassword: string
+    newPassword: string,
+    confirmNewPassword?: string
   ): Promise<PasswordResetResult> => {
     const passwordValidation = validatePasswordStrength(newPassword);
     if (!passwordValidation.valid) {
       return {
         success: false,
         error: passwordValidation.error || 'Password does not meet security requirements.',
+      };
+    }
+
+    if (typeof confirmNewPassword === 'string' && newPassword !== confirmNewPassword) {
+      return {
+        success: false,
+        error: 'Passwords do not match. Please re-enter your confirmation password.',
       };
     }
 
@@ -1158,38 +1736,61 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const client = supabase;
     try {
-      // Attempt server-verified recovery execution & activity recording first
       const { data: recoverySessionData } = await client.auth.getSession();
-      const recoveryAccessToken = recoverySessionData?.session?.access_token;
-      if (recoveryAccessToken) {
-        const apiRes = await callAccountActivityEndpoint(
-          '/security/complete-recovery',
-          recoveryAccessToken,
-          { newPassword }
-        );
+      const recoverySession = recoverySessionData?.session;
+      const recoveryAccessToken = recoverySession?.access_token;
 
-        if (
-          apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
-          apiRes.code !== 'ENDPOINT_UNREACHABLE'
-        ) {
-          if (!apiRes.ok) {
-            return {
-              success: false,
-              error:
-                apiRes.error ||
-                'Password reset session is invalid or has expired. Please request a new recovery link.',
-            };
+      if (
+        !recoveryAccessToken ||
+        !isVerifiedRecoverySession(recoverySession, {
+          confirmedRecoveryContext: isPasswordRecovery,
+        })
+      ) {
+        clearVerifiedRecoverySession();
+        setIsPasswordRecovery(false);
+        return {
+          success: false,
+          error: 'Password reset session is invalid or has expired. Please request a new recovery link.',
+        };
+      }
+
+      // Attempt server-verified recovery execution & activity recording first
+      const apiRes = await callAccountActivityEndpoint(
+        '/security/complete-recovery',
+        recoveryAccessToken,
+        typeof confirmNewPassword === 'string'
+          ? { newPassword, confirmNewPassword }
+          : { newPassword }
+      );
+
+      if (
+        apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
+        apiRes.code !== 'AUTH_CLIENT_UNCONFIGURED' &&
+        apiRes.code !== 'ENDPOINT_UNREACHABLE'
+      ) {
+        if (!apiRes.ok) {
+          if (apiRes.status === 401 || apiRes.code === 'RECOVERY_CLAIM_REQUIRED') {
+            clearVerifiedRecoverySession();
+            setIsPasswordRecovery(false);
           }
-
-          sessionGenerationRef.current += 1;
-          await client.auth.signOut().catch(() => {});
-          setCurrentUser(null);
-          safeRemoveStoredDemo();
-          clearAllAuthStorage();
-          setIsPasswordRecovery(false);
-
-          return { success: true, accountStatus: apiRes.accountStatus || 'pending' };
+          return {
+            success: false,
+            error:
+              apiRes.error ||
+              'Password reset session is invalid or has expired. Please request a new recovery link.',
+          };
         }
+
+        sessionGenerationRef.current += 1;
+        await client.auth.signOut().catch(() => {});
+        setCurrentUser(null);
+        setSessionExpiresAt(undefined);
+        safeRemoveStoredDemo();
+        clearVerifiedRecoverySession();
+        clearAllAuthStorage();
+        setIsPasswordRecovery(false);
+
+        return { success: true, accountStatus: apiRes.accountStatus || 'pending' };
       }
 
       const { data, error } = await client.auth.updateUser({
@@ -1197,10 +1798,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (error) {
-        return { success: false, error: error.message };
+        return { success: false, error: sanitizePasswordResetError(error) };
       }
 
       if (!data?.user) {
+        clearVerifiedRecoverySession();
+        setIsPasswordRecovery(false);
         return {
           success: false,
           error: 'Password reset session is invalid or has expired. Please request a new recovery link.',
@@ -1220,7 +1823,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       sessionGenerationRef.current += 1;
       await client.auth.signOut().catch(() => {});
       setCurrentUser(null);
+      setSessionExpiresAt(undefined);
       safeRemoveStoredDemo();
+      clearVerifiedRecoverySession();
       clearAllAuthStorage();
       setIsPasswordRecovery(false);
 
@@ -1228,14 +1833,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err: any) {
       return {
         success: false,
-        error: err?.message || 'Password update failed. Please try again.',
+        error: sanitizePasswordResetError(err),
       };
     }
   };
 
   const changePassword = async (
     currentPassword: string,
-    newPassword: string
+    newPassword: string,
+    confirmNewPassword?: string
   ): Promise<ChangePasswordResult> => {
     if (!currentUser || !currentUser.id || !currentUser.email) {
       return {
@@ -1259,6 +1865,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
     }
 
+    if (typeof confirmNewPassword === 'string' && newPassword !== confirmNewPassword) {
+      return {
+        success: false,
+        error: 'New password and confirmation password do not match.',
+      };
+    }
+
     if (isSupabaseConfigured() && supabase) {
       try {
         const { data: sessionData } = await supabase.auth.getSession();
@@ -1267,11 +1880,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           const apiRes = await callAccountActivityEndpoint(
             '/security/change-password',
             accessToken,
-            { currentPassword, newPassword }
+            typeof confirmNewPassword === 'string'
+              ? { currentPassword, newPassword, confirmNewPassword }
+              : { currentPassword, newPassword }
           );
 
           if (
             apiRes.code !== 'ACTIVITY_SERVICE_UNCONFIGURED' &&
+            apiRes.code !== 'AUTH_CLIENT_UNCONFIGURED' &&
             apiRes.code !== 'ENDPOINT_UNREACHABLE'
           ) {
             if (apiRes.ok) {
@@ -1566,6 +2182,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       clearStoredDemo: safeRemoveStoredDemo,
       clearAuthStorage: clearAllAuthStorage,
       clearWorkspaceStorage: () => {
+        clearVerifiedRecoverySession();
         if (typeof window !== 'undefined') {
           try {
             sessionStorage.removeItem('cyberops_soc_in_workspace');
@@ -1709,6 +2326,117 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
+  const verifyRecoveryOtp = useCallback(
+    (tokenHash: string): Promise<{ success: boolean; error?: string }> => {
+      const cleanHash = typeof tokenHash === 'string' ? tokenHash.trim() : '';
+      if (cleanHash && inFlightOtpRef.current?.tokenHash === cleanHash) {
+        return inFlightOtpRef.current.promise;
+      }
+
+      const run = (async () => {
+        const res = await executeRecoveryOtpVerification({
+          tokenHash: cleanHash,
+          authClient: supabase ? supabase.auth : null,
+          isConfigured: isSupabaseConfigured(),
+          isOfflineDemoMode,
+          onSessionVerified: (session) => {
+            sessionGenerationRef.current += 1;
+            setCurrentUser(null);
+            setSessionExpiresAt(extractSessionExpiresAtIso(session?.expires_at));
+            safeRemoveStoredDemo();
+            setIsPasswordRecovery(true);
+            setIsAuthReady(true);
+          },
+        });
+
+        if (res.success && (!isSupabaseConfigured() || !supabase) && isOfflineDemoMode) {
+          setIsPasswordRecovery(true);
+        } else if (!res.success) {
+          setIsPasswordRecovery(false);
+        }
+
+        return res;
+      })().finally(() => {
+        if (inFlightOtpRef.current?.tokenHash === cleanHash) {
+          inFlightOtpRef.current = null;
+        }
+      });
+
+      if (cleanHash) {
+        inFlightOtpRef.current = { tokenHash: cleanHash, promise: run };
+      }
+      return run;
+    },
+    []
+  );
+
+  const exchangeRecoveryCode = useCallback(
+    (code: string): Promise<{ success: boolean; error?: string }> => {
+      const cleanCode = typeof code === 'string' ? code.trim() : '';
+      if (cleanCode && inFlightCodeRef.current?.code === cleanCode) {
+        return inFlightCodeRef.current.promise;
+      }
+
+      const run = (async () => {
+        const res = await executeRecoveryCodeExchange({
+          code: cleanCode,
+          authClient: supabase ? supabase.auth : null,
+          isConfigured: isSupabaseConfigured(),
+          isOfflineDemoMode,
+          onSessionVerified: (session) => {
+            sessionGenerationRef.current += 1;
+            setCurrentUser(null);
+            setSessionExpiresAt(extractSessionExpiresAtIso(session?.expires_at));
+            safeRemoveStoredDemo();
+            setIsPasswordRecovery(true);
+            setIsAuthReady(true);
+          },
+        });
+
+        if (res.success && (!isSupabaseConfigured() || !supabase) && isOfflineDemoMode) {
+          setIsPasswordRecovery(true);
+        } else if (!res.success) {
+          setIsPasswordRecovery(false);
+        }
+
+        return res;
+      })().finally(() => {
+        if (inFlightCodeRef.current?.code === cleanCode) {
+          inFlightCodeRef.current = null;
+        }
+      });
+
+      if (cleanCode) {
+        inFlightCodeRef.current = { code: cleanCode, promise: run };
+      }
+      return run;
+    },
+    []
+  );
+
+  const cancelPasswordRecovery = useCallback(async (): Promise<void> => {
+    setIsPasswordRecovery(false);
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const activeSession = data?.session;
+        // Only revoke if the active session is genuinely a recovery session;
+        // never clobber an unrelated logged-in operator's session on an expired/invalid link.
+        if (isRecoverySession(activeSession) || matchesVerifiedRecoverySession(activeSession)) {
+          sessionGenerationRef.current += 1;
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+          setCurrentUser(null);
+          setSessionExpiresAt(undefined);
+          safeRemoveStoredDemo();
+          clearAllAuthStorage();
+        }
+      } catch {
+        // Ignore cleanup failures during cancellation
+      }
+    }
+    clearVerifiedRecoverySession();
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -1726,6 +2454,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         removeAvatar,
         isPasswordRecovery,
         setIsPasswordRecovery,
+        cancelPasswordRecovery,
+        verifyRecoveryOtp,
+        exchangeRecoveryCode,
         sessionMetadata,
         signOutOtherSessions,
         signOutAllSessions,
@@ -1776,6 +2507,7 @@ export function bindSupabaseAuthLifecycle(params: {
   setSessionExpiresAt: (iso: string | undefined) => void;
   setIsAuthReady: (ready: boolean) => void;
   setIsPasswordRecovery: (recovery: boolean) => void;
+  confirmedRecoveryContext?: boolean;
   clearStoredDemo?: () => void;
   resolveAvatarSignedUrl?: (
     client: any,
@@ -1790,6 +2522,7 @@ export function bindSupabaseAuthLifecycle(params: {
     setSessionExpiresAt,
     setIsAuthReady,
     setIsPasswordRecovery,
+    confirmedRecoveryContext = isBootRecoveryCallbackContext(getInitialAuthCallbackSnapshot()),
     clearStoredDemo = safeRemoveStoredDemo,
     resolveAvatarSignedUrl = createAvatarSignedUrl,
   } = params;
@@ -1891,6 +2624,20 @@ export function bindSupabaseAuthLifecycle(params: {
   client.auth.getSession().then(({ data: { session } }: any) => {
     if (!isMounted || sessionGenerationRef.current !== initialGen) return;
     if (session?.user) {
+      if (
+        isRecoverySession(session) ||
+        isVerifiedRecoverySession(session, { confirmedRecoveryContext })
+      ) {
+        // Keep recovery-only sessions strictly isolated from workspace authentication
+        // (and prevent premature signOut of pending accounts during password recovery).
+        recordVerifiedRecoverySession(session);
+        setIsPasswordRecovery(true);
+        setCurrentUser(null);
+        setSessionExpiresAt(extractSessionExpiresAtIso(session.expires_at));
+        clearStoredDemo();
+        setIsAuthReady(true);
+        return;
+      }
       setSessionExpiresAt(extractSessionExpiresAtIso(session.expires_at));
       syncSessionUser(session.user.id, initialGen);
     } else {
@@ -1912,13 +2659,30 @@ export function bindSupabaseAuthLifecycle(params: {
     data: { subscription },
   } = client.auth.onAuthStateChange((event: string, session: any) => {
     if (!isMounted) return;
-    if (event === 'PASSWORD_RECOVERY') {
+    if (
+      event === 'PASSWORD_RECOVERY' ||
+      (session?.user &&
+        (isRecoverySession(session) ||
+          isVerifiedRecoverySession(session, { confirmedRecoveryContext })))
+    ) {
+      sessionGenerationRef.current += 1;
+      if (session) {
+        recordVerifiedRecoverySession(session);
+      }
       setIsPasswordRecovery(true);
+      setCurrentUser(null);
+      setSessionExpiresAt(extractSessionExpiresAtIso(session?.expires_at));
+      clearStoredDemo();
+      setIsAuthReady(true);
       // Do not sync as normal workspace session before explicit password reset
       return;
     }
     const currentGen = ++sessionGenerationRef.current;
     if (event === 'SIGNED_OUT' || !session?.user) {
+      if (event === 'SIGNED_OUT') {
+        clearVerifiedRecoverySession();
+        setIsPasswordRecovery(false);
+      }
       setCurrentUser(null);
       setSessionExpiresAt(undefined);
       clearStoredDemo();

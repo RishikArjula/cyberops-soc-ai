@@ -135,7 +135,7 @@ export class AuthorizationService {
       'audit',
       'profile',
     ],
-    super_admin: ['admin', 'audit', 'profile'],
+    super_admin: ['admin', 'platform_intelligence', 'audit', 'profile'],
   };
 
   /**

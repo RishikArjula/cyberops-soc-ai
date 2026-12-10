@@ -21,9 +21,12 @@ import { SupabaseAlertRepository } from './supabase/SupabaseAlertRepository';
 import { SupabaseAuditLogRepository } from './supabase/SupabaseAuditLogRepository';
 import { SupabaseDetectionRecommendationRepository } from './supabase/SupabaseDetectionRecommendationRepository';
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  createRequestScopedSupabaseClient,
   getSupabaseConfigurationStatus,
   isSupabaseConfigured,
+  RequestScopedSupabaseOptions,
   SupabaseRuntimeMode,
 } from '../lib/supabaseClient';
 
@@ -44,8 +47,35 @@ export interface RepositoryBundle {
   auditRepo: IAuditLogRepository;
   mitreRepo: IMITRERepository;
   recommendationRepo: IDetectionRecommendationRepository;
+  supabaseClient?: SupabaseClient;
   isLive: boolean;
   mode: SupabaseRuntimeMode;
+}
+
+export interface CreateRequestScopedRepositoriesOptions extends RequestScopedSupabaseOptions {
+  supabaseClient?: SupabaseClient;
+}
+
+/**
+ * Creates a fresh, uncached RepositoryBundle bound to the caller's verified JWT.
+ * Never populates the global activeBundle or accesses browser storage singletons.
+ */
+export function createRequestScopedRepositories(
+  accessToken: string,
+  options: CreateRequestScopedRepositoriesOptions = {}
+): RepositoryBundle {
+  const scopedClient =
+    options.supabaseClient ?? createRequestScopedSupabaseClient(accessToken, options);
+
+  return {
+    alertRepo: new SupabaseAlertRepository(scopedClient),
+    auditRepo: new SupabaseAuditLogRepository(scopedClient),
+    mitreRepo: new LocalMITRERepository(),
+    recommendationRepo: new SupabaseDetectionRecommendationRepository(scopedClient),
+    supabaseClient: scopedClient,
+    isLive: true,
+    mode: 'live_supabase',
+  };
 }
 
 let activeBundle: RepositoryBundle | null = null;

@@ -8,6 +8,7 @@
  * 5. Explicit error when migration 20261104000000_detection_improvement_recommendations.sql is missing.
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { IDetectionRecommendationRepository } from '../IDetectionRecommendationRepository';
 import {
   DetectionRecommendation,
@@ -69,6 +70,16 @@ function mapRowToRecommendation(row: any): DetectionRecommendation {
 }
 
 export class SupabaseDetectionRecommendationRepository implements IDetectionRecommendationRepository {
+  private readonly scopedClient?: SupabaseClient;
+
+  constructor(scopedClient?: SupabaseClient) {
+    this.scopedClient = scopedClient;
+  }
+
+  private getClient(): SupabaseClient {
+    return this.scopedClient ?? getSupabaseClient();
+  }
+
   async getRecommendationsForUser(user: UserProfile): Promise<DetectionRecommendation[]> {
     if (!user || !user.role) {
       throw new AccessDeniedError('Unauthenticated access to recommendations', 'recommendation:read', 'unknown' as any);
@@ -80,7 +91,7 @@ export class SupabaseDetectionRecommendationRepository implements IDetectionReco
 
     AuthorizationService.assertPermission(user, 'recommendation:read');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const { data, error } = await client
       .from('detection_improvement_recommendations')
       .select('*')
@@ -116,7 +127,7 @@ export class SupabaseDetectionRecommendationRepository implements IDetectionReco
       throw new Error('All required fields must be non-empty.');
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const dbPayload = {
       title: input.title.trim(),
       technique_id: input.techniqueId.trim(),
@@ -179,7 +190,7 @@ export class SupabaseDetectionRecommendationRepository implements IDetectionReco
       targetStatus = 'clarification_requested';
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const { data, error } = await client
       .from('detection_improvement_recommendations')
       .update({
@@ -224,7 +235,7 @@ export class SupabaseDetectionRecommendationRepository implements IDetectionReco
       throw new Error('Implementation notes of at least 10 characters are required to complete implementation.');
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const updatePayload: any = {
       status,
       implementation_notes: trimmedNotes || null,
@@ -265,7 +276,7 @@ export class SupabaseDetectionRecommendationRepository implements IDetectionReco
     }
     AuthorizationService.assertPermission(user, 'recommendation:validate');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
 
     // Query current status to ensure completed invariant
     const { data: current, error: queryErr } = await client

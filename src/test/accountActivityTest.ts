@@ -2748,12 +2748,12 @@ async function runAccountActivityTests() {
     activityServiceCode.split('public async executeVerifiedPasswordRecovery')[1] || '';
 
   check(
-    !activityServiceCode.includes('recovery_sent_at') &&
+    activityServiceCode.includes('hasVerifiedRecoveryProvenance') &&
+      activityServiceCode.includes('NON_RECOVERY_AMR_METHODS') &&
       !activityServiceCode.includes('hasRecentRecoveryDispatch') &&
-      !activityServiceCode.includes('RECOVERY_WINDOW_MS') &&
       !recoveryFnBody.includes('updatePasswordById') &&
       recoveryFnBody.includes('updatePasswordWithRecoveryJwt'),
-    'accountActivityService completely removes recovery_sent_at fallback and never invokes updatePasswordById for recovery'
+    'accountActivityService enforces verified recovery provenance (rejecting password/magiclink/oauth/unrelated OTP) and never invokes updatePasswordById for recovery'
   );
 
   const authContextCode = fs.readFileSync(

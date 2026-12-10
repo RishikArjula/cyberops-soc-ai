@@ -7,6 +7,7 @@ import {
   ChevronDown,
   CheckCircle2,
   Menu,
+  KeyRound,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLE_METADATA, ROLE_PERMISSIONS, getEffectiveTitle } from '../../types/auth';
@@ -20,6 +21,7 @@ interface AppHeaderProps {
   criticalCount: number;
   onExitToPublic: () => void;
   onNavigateToProfile?: () => void;
+  onOpenChangePassword?: () => void;
   onToggleMobileSidebar?: () => void;
 }
 
@@ -28,6 +30,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   criticalCount,
   onExitToPublic,
   onNavigateToProfile,
+  onOpenChangePassword,
   onToggleMobileSidebar,
 }) => {
   const { currentUser, logout } = useAuth();
@@ -93,6 +96,13 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     setUserMenuOpen(false);
     if (onNavigateToProfile) {
       onNavigateToProfile();
+    }
+  };
+
+  const handleOpenChangePassword = () => {
+    setUserMenuOpen(false);
+    if (onOpenChangePassword) {
+      onOpenChangePassword();
     }
   };
 
@@ -238,21 +248,40 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     </div>
                   </div>
 
-                  {/* Primary Action: My Profile */}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleOpenProfile}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 transition text-xs font-medium cursor-pointer border border-purple-200/70 dark:border-purple-800/50"
-                  >
-                    <User className="w-4 h-4 shrink-0 text-purple-600 dark:text-cyan-400" />
-                    <div className="text-left flex-1">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">My Operator Profile</div>
-                      <div className="text-[10px] text-purple-600/80 dark:text-slate-400 font-normal">
-                        View operational identity & credentials
+                  {/* Primary Actions: My Profile & Change Password */}
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleOpenProfile}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 transition text-xs font-medium cursor-pointer border border-purple-200/70 dark:border-purple-800/50"
+                    >
+                      <User className="w-4 h-4 shrink-0 text-purple-600 dark:text-cyan-400" />
+                      <div className="text-left flex-1">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">My Operator Profile</div>
+                        <div className="text-[10px] text-purple-600/80 dark:text-slate-400 font-normal">
+                          View operational identity & credentials
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+
+                    {onOpenChangePassword && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleOpenChangePassword}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#0c102a] hover:bg-purple-50 dark:hover:bg-purple-950/50 text-slate-700 dark:text-slate-200 transition text-xs font-medium cursor-pointer border border-slate-200/80 dark:border-purple-900/40"
+                      >
+                        <KeyRound className="w-4 h-4 shrink-0 text-purple-600 dark:text-cyan-400" />
+                        <div className="text-left flex-1">
+                          <div className="font-semibold text-slate-900 dark:text-slate-100">Change Password</div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">
+                            Update your current account password
+                          </div>
+                        </div>
+                      </button>
+                    )}
+                  </div>
 
                   {/* Role & Permissions Summary */}
                   <div className="p-3 bg-slate-50/90 dark:bg-[#060814]/80 rounded-xl border border-slate-200/80 dark:border-purple-900/40 space-y-2">

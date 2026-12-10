@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  BarChart3,
 } from 'lucide-react';
 import { UserRole, ROLE_METADATA, UserProfile } from '../../types/auth';
 import { getRepositories } from '../../repositories';
@@ -40,7 +41,8 @@ export type WorkspaceView =
   | 'tasks'
   | 'audit'
   | 'profile'
-  | 'admin';
+  | 'admin'
+  | 'platform_intelligence';
 
 interface AppSidebarProps {
   currentView: WorkspaceView;
@@ -83,7 +85,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
     };
   }, [isMobileOpen, onCloseMobile]);
 
-  // Role-specific view configurations and permissions (ALL 18 VIEWS PRESERVED)
+  // Role-specific view configurations and permissions (ALL 19 VIEWS PRESERVED)
   const allNavItems: Array<{
     id: WorkspaceView;
     label: string;
@@ -100,6 +102,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       icon: <Server className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />,
       authorizedRoles: ['super_admin'],
       primaryRole: 'super_admin',
+    },
+    {
+      id: 'platform_intelligence',
+      label: 'Platform Intelligence',
+      description: 'Cross-dataset reference summary analytics',
+      icon: <BarChart3 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />,
+      authorizedRoles: ['super_admin'],
     },
     // SOC Analyst Six Independent Knowledge Modules
     {

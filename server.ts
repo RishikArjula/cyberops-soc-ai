@@ -100,9 +100,24 @@ export async function createServer(options?: CreateServerOptions): Promise<Serve
   });
   const isStaging = envContext.mode === 'staging';
   const app = express();
+  app.disable('x-powered-by');
   const httpServer = http.createServer(app);
   let viteDevServer: ViteDevServer | undefined;
   const isProd = process.env.NODE_ENV === 'production';
+
+  // Baseline HTTP security headers (safe for SPA and iframe preview; avoids restrictive CSP/X-Frame-Options)
+  app.use((_req, res, next) => {
+    if (!res.getHeader('X-Content-Type-Options')) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    }
+    if (!res.getHeader('Referrer-Policy')) {
+      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+    if (!res.getHeader('Permissions-Policy')) {
+      res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    }
+    next();
+  });
 
   // Basic request body parsing
   app.use(express.json());

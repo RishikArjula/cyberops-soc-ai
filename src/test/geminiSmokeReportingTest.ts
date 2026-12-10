@@ -37,7 +37,10 @@ const tests: TestAssertion[] = [
       if (!outcome.stage3Passed) throw new Error('Expected stage3Passed to be true');
       if (outcome.stage3Status !== 'PASSED') throw new Error(`Expected stage3Status 'PASSED', got ${outcome.stage3Status}`);
       if (outcome.exitCode !== 0) throw new Error(`Expected exitCode 0, got ${outcome.exitCode}`);
-      if (outcome.model !== 'gemini-3.8-flash') throw new Error(`Expected model gemini-3.8-flash, got ${outcome.model}`);
+      const expectedDefaultModel = process.env.COPILOT_MODEL || 'gemini-3.1-flash-lite';
+      if (outcome.model !== expectedDefaultModel) {
+        throw new Error(`Expected model ${expectedDefaultModel}, got ${outcome.model}`);
+      }
     },
   },
   {

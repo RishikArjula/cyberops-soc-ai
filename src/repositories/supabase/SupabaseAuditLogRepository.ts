@@ -9,6 +9,7 @@
  * 5. Super Admin operational isolation (Super Admins receive empty task lists and cannot inspect remediation tasks).
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { IAuditLogRepository } from '../IAuditLogRepository';
 import { AuditLogEntry, IncidentTask, ResponseActionType } from '../../types/audit';
 import { UserProfile, UserRole, AccessDeniedError } from '../../types/auth';
@@ -51,6 +52,15 @@ function mapRowToIncidentTask(row: any): IncidentTask {
 }
 
 export class SupabaseAuditLogRepository implements IAuditLogRepository {
+  private readonly scopedClient?: SupabaseClient;
+
+  constructor(scopedClient?: SupabaseClient) {
+    this.scopedClient = scopedClient;
+  }
+
+  private getClient(): SupabaseClient {
+    return this.scopedClient ?? getSupabaseClient();
+  }
   /**
    * Retrieves audit logs visible to requesting user role.
    * Super Admins receive platform audit logs; operational roles receive operational logs.
@@ -58,7 +68,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
   async getLogsForUser(user: UserProfile): Promise<AuditLogEntry[]> {
     AuthorizationService.assertPermission(user, 'audit:read');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     let query = client.from('audit_logs').select('*').order('timestamp', { ascending: false });
 
     if (user.role === 'super_admin') {
@@ -96,7 +106,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
       );
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const status = canAuthorize ? 'SIMULATED_SUCCESS' : 'PROPOSED';
     const payload = {
       audit_category: 'operational',
@@ -136,7 +146,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
 
     AuthorizationService.assertPermission(user, 'incident:read');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     let query = client.from('incident_tasks').select('*').order('created_at', { ascending: false });
 
     if (user.role === 'it_operations') {
@@ -164,7 +174,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
   ): Promise<IncidentTask> {
     AuthorizationService.assertPermission(user, 'incident:update');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const updatePayload: Record<string, any> = {
       status,
       updated_at: new Date().toISOString(),
@@ -288,7 +298,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
       );
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const { data: currentTaskData, error: fetchErr } = await client
       .from('incident_tasks')
       .select('*')
@@ -403,7 +413,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
       throw new Error('Associated alert ID is required.');
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
 
     // Query recent tasks to calculate next sequential candidate ID
     const { data: recentTasks } = await client
@@ -498,7 +508,7 @@ export class SupabaseAuditLogRepository implements IAuditLogRepository {
       );
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
 
     let query = client
       .from('audit_logs')

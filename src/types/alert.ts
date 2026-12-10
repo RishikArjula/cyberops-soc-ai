@@ -41,6 +41,7 @@ export interface SecurityAlert {
   evidence: AlertEvidence;
   networkFlowId?: string; // Correlates to CIC-IDS2017 record
   analystNotes: string[];
+  analystNotesUnavailable?: boolean;
   assignedAnalyst?: string;
   isSynthetic: true; // Explicitly marked as synthetic demo data
   provenance: string; // E.g., "Synthetic Demonstration Scenario: Lateral Movement"

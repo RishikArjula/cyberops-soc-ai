@@ -547,7 +547,11 @@ export const InvestigationWorkspace: React.FC<InvestigationWorkspaceProps> = ({
               Chronological Analyst Investigation Notes ({currentAlert.analystNotes.length})
             </h3>
 
-            {currentAlert.analystNotes.length === 0 ? (
+            {currentAlert.analystNotesUnavailable ? (
+              <div className="py-3 px-4 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300">
+                Analyst investigation notes could not be retrieved right now due to a repository error.
+              </div>
+            ) : currentAlert.analystNotes.length === 0 ? (
               <div className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">
                 No notes attached yet. Record forensic findings below.
               </div>

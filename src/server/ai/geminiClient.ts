@@ -11,6 +11,14 @@
  */
 
 import { GoogleGenAI } from '@google/genai';
+import {
+  ClientDisconnectedError,
+  MAX_RETRY_AFTER_SECONDS,
+  isProviderThrottling403,
+  isQuotaExhaustionText,
+  isTransientNetworkError,
+  parseRetryAfterHeader,
+} from './copilotResilience';
 
 export class GeminiUnavailableError extends Error {
   public readonly status: number;
@@ -30,18 +38,22 @@ export class GeminiUnavailableError extends Error {
 
 export class GeminiRateLimitError extends Error {
   public readonly status: number;
-  public readonly code: string;
+  public readonly code: 'RATE_LIMIT_EXCEEDED' | 'QUOTA_EXHAUSTED';
   public readonly retryAfterSeconds?: number;
+  public readonly retryable: boolean;
 
   constructor(
     message = 'AI Copilot service rate limit or quota exceeded. Please wait a moment before retrying.',
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    code: 'RATE_LIMIT_EXCEEDED' | 'QUOTA_EXHAUSTED' = 'RATE_LIMIT_EXCEEDED',
+    retryable = true
   ) {
     super(message);
     this.name = 'GeminiRateLimitError';
     this.status = 429;
-    this.code = 'RATE_LIMIT_EXCEEDED';
+    this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.retryable = retryable;
   }
 }
 
@@ -55,6 +67,103 @@ export class GeminiTimeoutError extends Error {
     this.status = 504;
     this.code = 'MODEL_TIMEOUT';
   }
+}
+
+export class GeminiAuthError extends Error {
+  public readonly status = 401;
+  public readonly code = 'GEMINI_AUTH_FAILED';
+
+  constructor(
+    message = 'AI Copilot upstream authentication failed. Please contact a platform administrator.'
+  ) {
+    super(message);
+    this.name = 'GeminiAuthError';
+  }
+}
+
+export class GeminiPermissionError extends Error {
+  public readonly status = 403;
+  public readonly code = 'GEMINI_PERMISSION_DENIED';
+
+  constructor(
+    message = 'AI Copilot upstream model access was denied by provider permissions.'
+  ) {
+    super(message);
+    this.name = 'GeminiPermissionError';
+  }
+}
+
+export class GeminiNotFoundError extends Error {
+  public readonly status = 404;
+  public readonly code = 'MODEL_NOT_FOUND';
+
+  constructor(
+    message = 'Configured AI Copilot model resource was not found by the upstream provider.'
+  ) {
+    super(message);
+    this.name = 'GeminiNotFoundError';
+  }
+}
+
+export class GeminiBadGatewayError extends Error {
+  public readonly status = 502;
+  public readonly code = 'UPSTREAM_BAD_GATEWAY';
+
+  constructor(
+    message = 'AI Copilot upstream provider returned an invalid gateway response. Please retry shortly.'
+  ) {
+    super(message);
+    this.name = 'GeminiBadGatewayError';
+  }
+}
+
+function extractHeaderCaseInsensitive(headers: unknown, headerName: string): string | null {
+  if (!headers) return null;
+  if (typeof (headers as any).get === 'function') {
+    const val = (headers as any).get(headerName) ?? (headers as any).get(headerName.toLowerCase());
+    return typeof val === 'string' ? val : null;
+  }
+  if (typeof headers === 'object') {
+    const targetLower = headerName.toLowerCase();
+    for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+      if (k.toLowerCase() === targetLower) {
+        if (Array.isArray(v)) return typeof v[0] === 'string' ? v[0] : null;
+        return typeof v === 'string' ? v : null;
+      }
+    }
+  }
+  return null;
+}
+
+function extractRetryAfterFromProviderError(
+  err: unknown,
+  message: string
+): { rawHeader: string | null; retryAfterSeconds?: number } {
+  const errObj = err as any;
+  const rawHeader =
+    extractHeaderCaseInsensitive(errObj?.headers, 'Retry-After') ??
+    extractHeaderCaseInsensitive(errObj?.response?.headers, 'Retry-After');
+
+  const parsedHeader = parseRetryAfterHeader(rawHeader);
+  if (parsedHeader !== undefined) {
+    return { rawHeader, retryAfterSeconds: parsedHeader };
+  }
+
+  // Gemini SDK error payloads sometimes include `"retryDelay": "12s"` or `retry in 12.5s`
+  const retryDelayMatch =
+    message.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i) ||
+    message.match(/\bretry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)\b/i);
+  if (retryDelayMatch) {
+    const parsedSec = Math.ceil(Number.parseFloat(retryDelayMatch[1]));
+    if (Number.isFinite(parsedSec) && parsedSec > 0) {
+      return {
+        rawHeader,
+        retryAfterSeconds: Math.min(parsedSec, MAX_RETRY_AFTER_SECONDS),
+      };
+    }
+  }
+
+  return { rawHeader, retryAfterSeconds: undefined };
 }
 
 /**
@@ -108,7 +217,8 @@ export interface CopilotGenerationResult {
 
 export type ModelGenerator = (
   systemInstruction: string,
-  userContent: string
+  userContent: string,
+  signal?: AbortSignal
 ) => Promise<string>;
 
 export class GeminiCopilotService {
@@ -160,7 +270,8 @@ export class GeminiCopilotService {
    */
   public async generateAdvisory(
     systemInstruction: string,
-    assembledContent: string
+    assembledContent: string,
+    signal?: AbortSignal
   ): Promise<CopilotGenerationResult> {
     // 1. Fail safely if neither custom generator nor client is configured
     if (!this.customGenerator && (!this.client || !this.apiKey || this.apiKey === '')) {
@@ -169,20 +280,46 @@ export class GeminiCopilotService {
       );
     }
 
+    if (signal?.aborted) {
+      throw new ClientDisconnectedError();
+    }
+
     const abortController = new AbortController();
+    let timedOut = false;
     let timeoutId: NodeJS.Timeout | null = null;
+    let onCallerAbort: (() => void) | null = null;
+
+    const racePromises: Promise<never>[] = [];
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
+        timedOut = true;
         abortController.abort();
         reject(new GeminiTimeoutError());
       }, this.timeoutMs);
     });
+    racePromises.push(timeoutPromise);
+
+    if (signal) {
+      const callerAbortPromise = new Promise<never>((_, reject) => {
+        onCallerAbort = () => {
+          abortController.abort();
+          reject(new ClientDisconnectedError());
+        };
+        if (signal.aborted) {
+          onCallerAbort();
+        } else {
+          signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      });
+      callerAbortPromise.catch(() => {});
+      racePromises.push(callerAbortPromise);
+    }
 
     const callPromise = (async (): Promise<string> => {
       try {
         if (this.customGenerator) {
-          return await this.customGenerator(systemInstruction, assembledContent);
+          return await this.customGenerator(systemInstruction, assembledContent, abortController.signal);
         }
 
         const response = await this.client!.models.generateContent({
@@ -217,7 +354,10 @@ export class GeminiCopilotService {
 
         return extracted;
       } catch (err: unknown) {
-        if (abortController.signal.aborted) {
+        if (signal?.aborted && !timedOut) {
+          throw new ClientDisconnectedError();
+        }
+        if (timedOut || abortController.signal.aborted) {
           throw new GeminiTimeoutError();
         }
         throw err;
@@ -225,7 +365,7 @@ export class GeminiCopilotService {
     })();
 
     try {
-      const rawText = await Promise.race([callPromise, timeoutPromise]);
+      const rawText = await Promise.race([callPromise, ...racePromises]);
       const sanitizedText = this.redactSensitiveData(rawText);
 
       if (!sanitizedText || sanitizedText.trim().length === 0) {
@@ -244,15 +384,96 @@ export class GeminiCopilotService {
       };
     } catch (err: unknown) {
       if (
+        err instanceof ClientDisconnectedError ||
         err instanceof GeminiTimeoutError ||
         err instanceof GeminiUnavailableError ||
-        err instanceof GeminiRateLimitError
+        err instanceof GeminiRateLimitError ||
+        err instanceof GeminiAuthError ||
+        err instanceof GeminiPermissionError ||
+        err instanceof GeminiNotFoundError ||
+        err instanceof GeminiBadGatewayError
       ) {
         throw err;
       }
 
       const message = err instanceof Error ? err.message : String(err);
-      const status = (err as any)?.status || (err as any)?.statusCode;
+      const status = (err as any)?.status || (err as any)?.statusCode || (err as any)?.response?.status;
+      const { rawHeader: retryAfterHeader, retryAfterSeconds } = extractRetryAfterFromProviderError(
+        err,
+        message
+      );
+
+      // Classify 401 / Authentication / Invalid API Key
+      if (
+        status === 401 ||
+        /\b(401|UNAUTHENTICATED|API_KEY_INVALID|invalid\s+api\s+key)\b/i.test(message)
+      ) {
+        throw new GeminiAuthError();
+      }
+
+      // Classify 403 / Permission Denied vs Provider-Specific 403 Rate-Limit Throttling
+      if (status === 403 || /\b(403|PERMISSION_DENIED)\b/i.test(message)) {
+        if (isProviderThrottling403(message, retryAfterHeader)) {
+          if (isQuotaExhaustionText(message)) {
+            throw new GeminiRateLimitError(
+              'AI Copilot upstream quota or billing limit has been exhausted. Please try again later or contact your administrator.',
+              retryAfterSeconds,
+              'QUOTA_EXHAUSTED',
+              false
+            );
+          }
+          throw new GeminiRateLimitError(
+            'AI Copilot upstream provider is temporarily throttling requests. Please wait a moment before retrying.',
+            retryAfterSeconds,
+            'RATE_LIMIT_EXCEEDED',
+            true
+          );
+        }
+        throw new GeminiPermissionError();
+      }
+
+      // Classify 404 / Model or Resource Not Found
+      if (status === 404 || /\b(404|NOT_FOUND)\b/i.test(message)) {
+        throw new GeminiNotFoundError();
+      }
+
+      // Classify 429 / RESOURCE_EXHAUSTED / Rate Limit vs Non-Retryable Quota Exhaustion
+      if (
+        status === 429 ||
+        message.includes('429') ||
+        message.includes('RESOURCE_EXHAUSTED') ||
+        /rate\s*limit/i.test(message) ||
+        /too\s+many\s+requests/i.test(message)
+      ) {
+        if (isQuotaExhaustionText(message)) {
+          throw new GeminiRateLimitError(
+            'AI Copilot upstream quota or billing limit has been reached. Please contact your administrator or try again later.',
+            retryAfterSeconds,
+            'QUOTA_EXHAUSTED',
+            false
+          );
+        }
+        throw new GeminiRateLimitError(
+          'AI Copilot service rate limit reached. Please wait a moment before sending another query.',
+          retryAfterSeconds,
+          'RATE_LIMIT_EXCEEDED',
+          true
+        );
+      }
+
+      // Classify 504 / Gateway Timeout / Deadline Exceeded
+      if (
+        status === 504 ||
+        message.includes('504') ||
+        message.includes('DEADLINE_EXCEEDED')
+      ) {
+        throw new GeminiTimeoutError('Gemini model request timed out after 30 seconds.');
+      }
+
+      // Classify 502 / Bad Gateway
+      if (status === 502 || /\b(502|Bad Gateway)\b/i.test(message)) {
+        throw new GeminiBadGatewayError();
+      }
 
       // Classify 503 / Service Unavailable / High Demand
       if (
@@ -268,39 +489,27 @@ export class GeminiCopilotService {
         );
       }
 
-      // Classify 429 / RESOURCE_EXHAUSTED / Rate Limit
-      if (
-        status === 429 ||
-        message.includes('429') ||
-        message.includes('RESOURCE_EXHAUSTED') ||
-        message.includes('rate limit') ||
-        message.includes('Too Many Requests')
-      ) {
-        throw new GeminiRateLimitError(
-          'AI Copilot service rate limit or quota reached. Please wait a moment before sending another query.'
+      // Classify transient network/transport failures
+      if (isTransientNetworkError(err)) {
+        throw new GeminiUnavailableError(
+          'AI Copilot service experienced a temporary network error reaching the upstream model. Please retry shortly.',
+          503,
+          'UPSTREAM_NETWORK_ERROR'
         );
       }
 
-      // Classify 504 / Gateway Timeout / Deadline Exceeded
-      if (
-        status === 504 ||
-        message.includes('504') ||
-        message.includes('DEADLINE_EXCEEDED')
-      ) {
-        throw new GeminiTimeoutError('Gemini model request timed out after 30 seconds.');
-      }
-
-      const sanitized = this.redactSensitiveData(
-        message.replace(/key=[A-Za-z0-9_-]+/g, 'key=[REDACTED]')
-      );
+      const sanitized = this.redactSensitiveData(message);
       throw new Error(`Gemini generation failed: ${sanitized}`);
     } finally {
-      // Clean up timer resources immediately when callPromise completes or errors
+      // Clean up timer and caller abort listener immediately when callPromise completes or errors
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
         timeoutId = null;
       }
-      // Attach no-op error handler to callPromise to suppress unhandled rejections if provider errors after timeout
+      if (signal && onCallerAbort) {
+        signal.removeEventListener('abort', onCallerAbort);
+      }
+      // Attach no-op error handler to callPromise to suppress unhandled rejections if provider errors after timeout/abort
       callPromise.catch(() => {});
     }
   }
@@ -308,16 +517,22 @@ export class GeminiCopilotService {
   /**
    * Redacts accidental reflections of secrets, tokens, or credentials from output.
    */
-  private redactSensitiveData(text: string): string {
+  public redactSensitiveData(text: string): string {
     if (!text) return '';
 
     return text
+      // Redact Bearer authorization tokens
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED_TOKEN]')
       // Redact JWT tokens (header.payload.signature)
       .replace(/eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g, '[REDACTED_JWT_TOKEN]')
-      // Redact Supabase publishable keys
+      // Redact Supabase publishable & secret keys
       .replace(/sb_publishable_[a-zA-Z0-9_-]{20,}/g, '[REDACTED_SUPABASE_KEY]')
+      .replace(/sb_secret_[a-zA-Z0-9_-]{20,}/g, '[REDACTED_SUPABASE_KEY]')
       // Redact Google / Gemini API keys (AIza...)
       .replace(/AIza[0-9A-Za-z-_]{35}/g, '[REDACTED_API_KEY]')
+      // Redact key=... query or config secrets
+      .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+      .replace(/(?<![A-Za-z0-9_])key=[^&\s"']+/gi, 'key=[REDACTED]')
       // Redact connection strings with passwords
       .replace(/postgres(?:ql)?:\/\/[^:]+:[^@]+@/g, 'postgresql://[REDACTED_CREDENTIALS]@');
   }

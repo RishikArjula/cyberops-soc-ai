@@ -48,7 +48,7 @@ export async function runGeminiSmokeTest(
     customGenerator,
     mockKey,
     exitProcess = true,
-    expectedModel = 'gemini-3.8-flash',
+    expectedModel = process.env.COPILOT_MODEL || 'gemini-3.1-flash-lite',
   } = options;
 
   console.log('=== RUNNING SERVER-SIDE GEMINI CONNECTIVITY SMOKE TEST ===');

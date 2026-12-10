@@ -9,6 +9,7 @@
  * 5. Defense-in-depth authorization assertions before dispatching database operations.
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { IAlertRepository } from '../IAlertRepository';
 import { SecurityAlert, AlertFilterOptions, AlertStatus } from '../../types/alert';
 import { IncidentTask } from '../../types/audit';
@@ -36,7 +37,11 @@ function mapRowToIncidentTask(row: any): IncidentTask {
   };
 }
 
-function mapRowToSecurityAlert(row: any, notes: string[] = []): SecurityAlert {
+function mapRowToSecurityAlert(
+  row: any,
+  notes: string[] = [],
+  analystNotesUnavailable = false
+): SecurityAlert {
   const normAttackId = normalizeAttackId(row.mitre_technique_id);
   return {
     id: row.id,
@@ -56,6 +61,7 @@ function mapRowToSecurityAlert(row: any, notes: string[] = []): SecurityAlert {
     evidence: typeof row.evidence === 'object' && row.evidence !== null ? row.evidence : {},
     networkFlowId: row.network_flow_id || undefined,
     analystNotes: notes,
+    ...(analystNotesUnavailable ? { analystNotesUnavailable: true } : {}),
     assignedAnalyst: row.assigned_analyst || undefined,
     isSynthetic: true,
     provenance: row.provenance || 'Supabase PostgreSQL Persistent Store',
@@ -63,6 +69,16 @@ function mapRowToSecurityAlert(row: any, notes: string[] = []): SecurityAlert {
 }
 
 export class SupabaseAlertRepository implements IAlertRepository {
+  private readonly scopedClient?: SupabaseClient;
+
+  constructor(scopedClient?: SupabaseClient) {
+    this.scopedClient = scopedClient;
+  }
+
+  private getClient(): SupabaseClient {
+    return this.scopedClient ?? getSupabaseClient();
+  }
+
   /**
    * Retrieves alerts strictly scoped to the requesting user's role and assigned records.
    * Access is gated by PostgreSQL RLS (alerts_select_policy) and client-side defense-in-depth.
@@ -81,7 +97,7 @@ export class SupabaseAlertRepository implements IAlertRepository {
       );
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     let query = client.from('alerts').select('*');
 
     // Filter criteria mapped to database columns
@@ -118,6 +134,10 @@ export class SupabaseAlertRepository implements IAlertRepository {
 
     let rows = data || [];
 
+    if (user.role === 'it_operations' && assignedAlertIds !== undefined) {
+      rows = rows.filter((a: any) => assignedAlertIds.includes(a.id));
+    }
+
     // Client-side text search across combined text fields
     if (filter?.searchQuery) {
       const q = filter.searchQuery.toLowerCase();
@@ -132,7 +152,8 @@ export class SupabaseAlertRepository implements IAlertRepository {
     }
 
     // 2. Fetch normalized investigation notes if caller is authorized (SOC Analysts only)
-    let notesByAlertId: Record<string, string[]> = {};
+    const notesByAlertId: Record<string, string[]> = {};
+    let notesUnavailable = false;
     if (user.role === 'soc_analyst') {
       try {
         const { data: notesData, error: notesError } = await client
@@ -140,7 +161,10 @@ export class SupabaseAlertRepository implements IAlertRepository {
           .select('alert_id, note_text, created_at')
           .order('created_at', { ascending: true });
 
-        if (!notesError && notesData) {
+        if (notesError) {
+          notesUnavailable = true;
+          console.warn('[SupabaseAlertRepository] Unable to retrieve analyst investigation notes.');
+        } else if (Array.isArray(notesData)) {
           for (const item of notesData) {
             if (!notesByAlertId[item.alert_id]) {
               notesByAlertId[item.alert_id] = [];
@@ -149,11 +173,14 @@ export class SupabaseAlertRepository implements IAlertRepository {
           }
         }
       } catch {
-        // Notes remain private/unloaded if restricted
+        notesUnavailable = true;
+        console.warn('[SupabaseAlertRepository] Unable to retrieve analyst investigation notes.');
       }
     }
 
-    return rows.map((row) => mapRowToSecurityAlert(row, notesByAlertId[row.id] || []));
+    return rows.map((row) =>
+      mapRowToSecurityAlert(row, notesByAlertId[row.id] || [], notesUnavailable)
+    );
   }
 
   /**
@@ -162,7 +189,7 @@ export class SupabaseAlertRepository implements IAlertRepository {
   async getAlertByIdForUser(
     user: UserProfile,
     id: string,
-    assignedAlertIds: string[] = ['ALT-2026-1046', 'ALT-2026-1047']
+    assignedAlertIds: string[] = []
   ): Promise<SecurityAlert | null> {
     if (user.role === 'super_admin') {
       throw new AccessDeniedError(
@@ -172,7 +199,7 @@ export class SupabaseAlertRepository implements IAlertRepository {
       );
     }
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const { data, error } = await client
       .from('alerts')
       .select('*')
@@ -186,19 +213,28 @@ export class SupabaseAlertRepository implements IAlertRepository {
     if (!data) return null;
 
     let notes: string[] = [];
+    let notesUnavailable = false;
     if (user.role === 'soc_analyst') {
-      const { data: notesData } = await client
-        .from('alert_notes')
-        .select('note_text')
-        .eq('alert_id', id)
-        .order('created_at', { ascending: true });
+      try {
+        const { data: notesData, error: notesError } = await client
+          .from('alert_notes')
+          .select('note_text')
+          .eq('alert_id', id)
+          .order('created_at', { ascending: true });
 
-      if (notesData) {
-        notes = notesData.map((n: any) => n.note_text);
+        if (notesError) {
+          notesUnavailable = true;
+          console.warn('[SupabaseAlertRepository] Unable to retrieve analyst investigation notes.');
+        } else if (Array.isArray(notesData)) {
+          notes = notesData.map((n: any) => n.note_text);
+        }
+      } catch {
+        notesUnavailable = true;
+        console.warn('[SupabaseAlertRepository] Unable to retrieve analyst investigation notes.');
       }
     }
 
-    const alert = mapRowToSecurityAlert(data, notes);
+    const alert = mapRowToSecurityAlert(data, notes, notesUnavailable);
 
     if (!AuthorizationService.canReadAlertRecord(user, alert, assignedAlertIds)) {
       throw new AccessDeniedError(
@@ -223,19 +259,32 @@ export class SupabaseAlertRepository implements IAlertRepository {
   ): Promise<SecurityAlert> {
     AuthorizationService.assertPermission(user, 'alert:triage');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
 
     // Incident Closure Guard: prevent resolution if associated remediation tasks are not all approved
     if (status === 'resolved') {
       let linkedTasks: IncidentTask[] = tasks || [];
       if (!tasks) {
-        const { data: taskRows, error: taskErr } = await client
-          .from('incident_tasks')
-          .select('*')
-          .eq('associated_alert_id', id);
+        try {
+          const { data: taskRows, error: taskErr } = await client
+            .from('incident_tasks')
+            .select('*')
+            .eq('associated_alert_id', id);
 
-        if (!taskErr && taskRows) {
-          linkedTasks = taskRows.map(mapRowToIncidentTask);
+          if (taskErr) {
+            throw new Error(
+              `Cannot resolve alert ${id}: failed to verify linked remediation task approvals.`
+            );
+          }
+
+          linkedTasks = (taskRows || []).map(mapRowToIncidentTask);
+        } catch (err: unknown) {
+          if (err instanceof Error && err.message.startsWith(`Cannot resolve alert ${id}:`)) {
+            throw err;
+          }
+          throw new Error(
+            `Cannot resolve alert ${id}: failed to verify linked remediation task approvals.`
+          );
         }
       }
 
@@ -271,7 +320,7 @@ export class SupabaseAlertRepository implements IAlertRepository {
   async addAnalystNote(user: UserProfile, id: string, note: string): Promise<SecurityAlert> {
     AuthorizationService.assertPermission(user, 'alert:add_note');
 
-    const client = getSupabaseClient();
+    const client = this.getClient();
     const formattedNote = `[${user.callsign} (${user.role.toUpperCase()})]: ${note.trim()}`;
 
     const { error: noteError } = await client
@@ -297,7 +346,7 @@ export class SupabaseAlertRepository implements IAlertRepository {
    * rows by upserting on primary key (id). Propagates any database errors directly.
    */
   async addSimulatedAlert(alert: SecurityAlert): Promise<SecurityAlert> {
-    const client = getSupabaseClient();
+    const client = this.getClient();
 
     const { data, error } = await client
       .from('alerts')

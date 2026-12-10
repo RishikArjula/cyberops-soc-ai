@@ -24,6 +24,7 @@ export interface DetectedIntentResult {
   category: CopilotContextType;
   confidence: 'high' | 'medium' | 'low';
   extractedEntityId?: string;
+  extractedHostName?: string;
   reason: string;
   isAmbiguous: boolean;
   needsClarification: boolean;
@@ -35,6 +36,157 @@ const ALERT_ID_REGEX = /\b(ALT-\d{4}-\d{3,6}|ALT-[A-Za-z0-9_-]+)\b/i;
 const TASK_ID_REGEX = /\b(TSK-\d{4}-\d{3,6}|TSK-[A-Za-z0-9_-]+)\b/i;
 const MITRE_TECHNIQUE_REGEX = /\b(T\d{4}(?:\.\d{3})?)\b/i;
 const MITRE_TACTIC_REGEX = /\b(TA\d{4})\b/i;
+
+const NON_HOST_PREFIXES = new Set([
+  'ALT',
+  'TSK',
+  'AUD',
+  'KNOW',
+  'SIG',
+  'DET',
+  'ANA',
+  'MIT',
+  'CVE',
+  'CWE',
+  'CAPEC',
+  'ISO',
+  'NIST',
+  'RFC',
+  'SP',
+  'IR',
+  'FLOW',
+  'UTF',
+  'SHA',
+  'TLS',
+  'SSL',
+  'HTTP',
+  'HTTPS',
+  'AES',
+  'RSA',
+  'MD',
+  'PHASE',
+  'STAGE',
+  'TIER',
+  'LAYER',
+  'STEP',
+  'PART',
+  'LEVEL',
+  'VERSION',
+  'REV',
+  'DOC',
+  'SEC',
+  'PLAYBOOK',
+  'RULE',
+  'POLICY',
+  'GROUP',
+  'TEST',
+]);
+
+const HOST_KEYWORD_STOPWORDS = new Set([
+  'is',
+  'are',
+  'was',
+  'were',
+  'has',
+  'have',
+  'with',
+  'and',
+  'for',
+  'the',
+  'this',
+  'that',
+  'from',
+  'not',
+  'isolation',
+  'containment',
+  'quarantine',
+  'activity',
+  'telemetry',
+  'status',
+  'overview',
+  'analysis',
+  'compromise',
+  'alert',
+  'alerts',
+  'task',
+  'tasks',
+  'details',
+  'info',
+  'information',
+  'inventory',
+  'security',
+  'recovery',
+  'logs',
+  'events',
+  'name',
+  'hostname',
+  'endpoint',
+  'server',
+]);
+
+/**
+ * Conservatively extracts an explicit endpoint/host identifier from natural-language prompts
+ * (e.g., `SIM-WIN-001`, `FILESERVER-01`, `WORKSTATION-CORP-14`, `WEB-PROXY-DMZ`, `fs-01.corp.internal`)
+ * while strictly ignoring alert/task/MITRE/standard IDs and hyphenated English cybersecurity terms.
+ */
+export function extractHostNameFromPrompt(prompt: string): string | undefined {
+  const clean = (prompt || '').trim();
+  if (!clean) return undefined;
+
+  const isDisallowedToken = (candidate: string): boolean => {
+    const trimmed = candidate.replace(/^[("'`:;]+|[)"'`:;,.?!]+$/g, '').trim();
+    if (!trimmed || trimmed.length < 3 || trimmed.length > 64) return true;
+    const lower = trimmed.toLowerCase();
+    if (HOST_KEYWORD_STOPWORDS.has(lower)) return true;
+    if (/^(?:ALT|TSK|AUD|KNOW|SIG|DET|ANA)-/i.test(trimmed)) return true;
+    if (/^(?:T\d{4}(?:\.\d{3})?|TA\d{4}|M\d{4})$/i.test(trimmed)) return true;
+    const firstSeg = trimmed.split('-')[0].toUpperCase();
+    if (NON_HOST_PREFIXES.has(firstSeg)) return true;
+    return false;
+  };
+
+  // 1. Explicit host/endpoint keyword followed by an asset-like identifier
+  const keywordMatch = clean.match(
+    /\b(?:host(?:name)?|endpoint|asset|server|workstation|machine|computer|node)\s*(?::|=|named|called)?\s*([A-Za-z][A-Za-z0-9._-]{2,63})\b/i
+  );
+  if (keywordMatch && keywordMatch[1]) {
+    const candidate = keywordMatch[1].replace(/[.,;:?!]+$/, '');
+    const looksLikeAsset =
+      /\d/.test(candidate) ||
+      candidate.includes('.') ||
+      /^[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(candidate);
+    if (looksLikeAsset && !isDisallowedToken(candidate)) {
+      return candidate.includes('.') ? candidate.toLowerCase() : candidate.toUpperCase();
+    }
+  }
+
+  // 2. Explicit internal FQDN (e.g. fs-01.corp.internal, sim-win-001.corp.internal)
+  const fqdnMatch = clean.match(
+    /\b([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.(?:corp|internal|local|lan|intranet)(?:\.[A-Za-z0-9-]+)*)\b/i
+  );
+  if (fqdnMatch && fqdnMatch[1] && !isDisallowedToken(fqdnMatch[1])) {
+    return fqdnMatch[1].toLowerCase();
+  }
+
+  // 3. Hyphenated hostnames containing numeric segment (e.g. SIM-WIN-001, FILESERVER-01, WS-CORP-14)
+  const numericHostRegex = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d{1,4}(?:-[A-Za-z0-9]+)?)\b/g;
+  for (const match of clean.matchAll(numericHostRegex)) {
+    const candidate = match[1];
+    if (candidate && !isDisallowedToken(candidate)) {
+      return candidate.toUpperCase();
+    }
+  }
+
+  // 4. Explicit ALL-CAPS known infrastructure hostname without trailing digits (e.g. PRIMARY-DC, WEB-PROXY-DMZ, SIM-WIN11-HOST)
+  const capsHostMatch = clean.match(
+    /\b((?:SIM|PRIMARY|SECONDARY|CORP|PROD|DEV|STG|DMZ|WEB|APP|DB|FILE|MAIL|AUTH|AD|DC|WS|SRV|HOST|ENDPOINT|FILESERVER|WORKSTATION|LAPTOP|SERVER|PROXY|BASTION)(?:-[A-Z0-9]{2,})+)\b/
+  );
+  if (capsHostMatch && capsHostMatch[1] && !isDisallowedToken(capsHostMatch[1])) {
+    return capsHostMatch[1].toUpperCase();
+  }
+
+  return undefined;
+}
 
 // Keyword sets for category identification
 const ALERT_KEYWORDS = [
@@ -129,6 +281,141 @@ const PLATFORM_KEYWORDS = [
   'operator approval',
 ];
 
+/**
+ * Shared operational, workspace, account, and KRYPTRION-specific patterns.
+ * Any prompt matching these MUST stay on the website operational Copilot path (never Render RAG).
+ */
+export const APPLICATION_OR_LIVE_DATA_PATTERNS: RegExp[] = [
+  /\b(kryptrion|cyberops)\b/i,
+  /\b(my|our|this|the|current)\s+(account|role|profile|permissions?|responsibilit(?:y|ies)|capabilities|access|scope|tasks?|alerts?|dashboard|workspace|queue|session|login|environment|platform|portal|app|application|project|tenant|database|system|soc|incidents?|audit\s+(?:logs?|records?|trail|events?)|telemetry|findings?|hosts?|assets?|endpoints?|network|users?)\b/i,
+  /\b(who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:role|email|name|callsign|status|permissions?|responsibilit(?:y|ies)|capabilities|access|scope)|what\s+permissions?\s+do\s+i\s+have|am\s+i\s+(?:approved|admin|super_admin))\b/i,
+  /\b(live|active|open|recent|latest|pending|assigned|current|real[- ]?time)\s+(alerts?|tasks?|incidents?|telemetry|logs?|audit\s+(?:logs?|records?|events?)|users?|accounts?|status|data|metrics|activity|findings?|tickets?)\b/i,
+  /\b(isolate|un-?isolate|quarantine|lock\s+account|unlock\s+account|disable\s+user|approve\s+user|close\s+alert|assign\s+task|create\s+task|update\s+task|deploy\s+rule|block\s+ip|reset\s+password|revoke\s+session|delete\s+record|execute\s+command|run\s+scan)\b/i,
+  /\b(this\s+(?:alert|task|event|evidence|incident|host|asset|endpoint|ip|log|finding|screen|page|view|panel|record)|what\s+happened\s+here|right\s+now|currently\s+open|in\s+the\s+queue|on\s+(?:my|the)\s+dashboard|awaiting\s+approval)\b/i,
+  /\b(ALT-[A-Za-z0-9_-]+|TSK-[A-Za-z0-9_-]+|T\d{4}(?:\.\d{3})?|TA\d{4}|AUD-[A-Za-z0-9_-]+)\b/i,
+];
+
+/**
+ * Operational workflow terms that indicate a SOC/engineering/IT/admin workspace query rather than
+ * a general educational cybersecurity concept question.
+ */
+const OPERATIONAL_WORKFLOW_EXCLUSION_REGEX =
+  /\b(alerts?|triage|incident\s+tasks?|remediation\s+tasks?|sigma\s+rules?|detection\s+(?:coverage|gaps?|rules?)|coverage\s+gaps?|sysmon|event\s*id|parent\s+process|command\s*line|cmdline|audit\s+logs?|platform\s+(?:health|diagnostics|metrics)|governance|host\s+containment|endpoint\s+containment|isolate\s+(?:host|endpoint)|un-?isolate|completion\s+notes|worm|immutable\s+log|user\s+approval|operator\s+approval|database\s+state)\b/i;
+
+/**
+ * General conceptual/educational question forms (e.g. "What is phishing?", "What is a phishing attack?",
+ * "Explain phishing.", "Define phishing.", "Tell me about phishing.", "What are phishing indicators?").
+ */
+const CONCEPTUAL_KNOWLEDGE_LEAD_REGEX =
+  /^(?:what(?:'s|\s+is|\s+are)|explain|define|describe|tell\s+me\s+about|overview\s+of|give\s+(?:me\s+)?(?:an?\s+)?(?:overview|explanation|definition|summary)\s+of|how\s+(?:does|do)\s+.+\s+work|what\s+(?:does|do)\s+.+\s+mean)\b/i;
+
+const GENERIC_NON_TOPIC_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'this',
+  'that',
+  'these',
+  'those',
+  'it',
+  'its',
+  'here',
+  'there',
+  'more',
+  'me',
+  'my',
+  'you',
+  'your',
+  'we',
+  'our',
+  'us',
+  'about',
+  'of',
+  'to',
+  'in',
+  'on',
+  'for',
+  'with',
+  'is',
+  'are',
+  'was',
+  'were',
+  'do',
+  'does',
+  'did',
+  'can',
+  'could',
+  'should',
+  'would',
+  'help',
+  'status',
+  'next',
+  'anything',
+  'something',
+  'everything',
+  'nothing',
+  'else',
+  'what',
+  'how',
+  'why',
+  'when',
+  'where',
+  'who',
+]);
+
+/**
+ * Determines whether a prompt is a general cybersecurity knowledge/conceptual question
+ * (regardless of minor wording variations such as "What is X?", "Explain X.", "Define X.",
+ * "Tell me about X.", or "What are X indicators?").
+ *
+ * Strictly returns false when any explicit entity ID, hostname, contextual workspace pronoun,
+ * KRYPTRION/application/live-data reference, or operational workflow term is present.
+ */
+export function isGeneralKnowledgeQuestion(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean || clean.length < 8) return false;
+
+  if (
+    ALERT_ID_REGEX.test(clean) ||
+    TASK_ID_REGEX.test(clean) ||
+    MITRE_TECHNIQUE_REGEX.test(clean) ||
+    MITRE_TACTIC_REGEX.test(clean) ||
+    Boolean(extractHostNameFromPrompt(clean))
+  ) {
+    return false;
+  }
+
+  if (APPLICATION_OR_LIVE_DATA_PATTERNS.some((pattern) => pattern.test(clean))) {
+    return false;
+  }
+
+  if (OPERATIONAL_WORKFLOW_EXCLUSION_REGEX.test(clean)) {
+    return false;
+  }
+
+  // Reject deictic/contextual references to an active workspace item ("explain this", "define that", "tell me about it")
+  if (/\b(?:this|that|these|those|here)\b/i.test(clean)) {
+    return false;
+  }
+
+  const leadMatch = clean.match(CONCEPTUAL_KNOWLEDGE_LEAD_REGEX);
+  if (!leadMatch) {
+    return false;
+  }
+
+  // Ensure a concrete topic remains after stripping the leading conceptual phrase
+  const remainder = clean
+    .slice(leadMatch[0].length)
+    .replace(/[?!.,;:'"()]/g, ' ')
+    .trim();
+  const topicWords = remainder
+    .split(/\s+/)
+    .map((w) => w.toLowerCase())
+    .filter((w) => w.length >= 2 && !GENERIC_NON_TOPIC_WORDS.has(w));
+
+  return topicWords.length >= 1;
+}
+
 export class CopilotIntentDetector {
   /**
    * Analyzes prompt text and optional active context to determine category and entity.
@@ -138,11 +425,12 @@ export class CopilotIntentDetector {
     const cleanPrompt = (prompt || '').trim();
     const lowerPrompt = cleanPrompt.toLowerCase();
 
-    // 1. Extract explicit entity IDs from the prompt text
+    // 1. Extract explicit entity IDs and optional hostnames from the prompt text
     const alertMatch = cleanPrompt.match(ALERT_ID_REGEX);
     const taskMatch = cleanPrompt.match(TASK_ID_REGEX);
     const techniqueMatch = cleanPrompt.match(MITRE_TECHNIQUE_REGEX);
     const tacticMatch = cleanPrompt.match(MITRE_TACTIC_REGEX);
+    const extractedHostName = extractHostNameFromPrompt(cleanPrompt);
 
     // Explicit entity extraction priority
     let extractedEntityId: string | undefined;
@@ -164,7 +452,10 @@ export class CopilotIntentDetector {
         category: 'alert_triage',
         confidence: 'high',
         extractedEntityId,
-        reason: `Explicit alert identifier "${extractedEntityId}" found in prompt.`,
+        extractedHostName,
+        reason: extractedHostName
+          ? `Explicit host "${extractedHostName}" and alert identifier "${extractedEntityId}" found in prompt.`
+          : `Explicit alert identifier "${extractedEntityId}" found in prompt.`,
         isAmbiguous: false,
         needsClarification: false,
       };
@@ -175,6 +466,7 @@ export class CopilotIntentDetector {
         category: 'remediation_task',
         confidence: 'high',
         extractedEntityId,
+        extractedHostName,
         reason: `Explicit incident task identifier "${extractedEntityId}" found in prompt.`,
         isAmbiguous: false,
         needsClarification: false,
@@ -186,6 +478,7 @@ export class CopilotIntentDetector {
         category: 'mitre_analysis',
         confidence: 'high',
         extractedEntityId,
+        extractedHostName,
         reason: `Explicit MITRE ATT&CK identifier "${extractedEntityId}" found in prompt.`,
         isAmbiguous: false,
         needsClarification: false,
@@ -197,6 +490,35 @@ export class CopilotIntentDetector {
     const mitreScore = this.calculateKeywordScore(lowerPrompt, MITRE_KEYWORDS);
     const taskScore = this.calculateKeywordScore(lowerPrompt, TASK_KEYWORDS);
     const platformScore = this.calculateKeywordScore(lowerPrompt, PLATFORM_KEYWORDS);
+
+    // 3b. Host-only operational query routing (e.g. "Explain SIM-WIN-001", "What alerts exist for FILESERVER-01?")
+    if (extractedHostName) {
+      const routeToTask = taskScore > alertScore && taskScore > 0;
+      return {
+        category: routeToTask ? 'remediation_task' : 'alert_triage',
+        confidence: 'high',
+        extractedEntityId: undefined,
+        extractedHostName,
+        reason: `Explicit host identifier "${extractedHostName}" found in prompt.`,
+        isAmbiguous: false,
+        needsClarification: false,
+      };
+    }
+
+    // 3c. General conceptual/educational cybersecurity knowledge questions
+    //     Handles phrasing variants uniformly ("What is phishing?", "What is a phishing attack?",
+    //     "Explain phishing.", "Define phishing.", "Tell me about phishing.", "What are phishing indicators?")
+    //     regardless of word count or conceptual security words overlapping telemetry keywords.
+    if (isGeneralKnowledgeQuestion(cleanPrompt)) {
+      return {
+        category: 'general_soc',
+        confidence: 'high',
+        extractedEntityId: undefined,
+        reason: 'General cybersecurity knowledge question.',
+        isAmbiguous: false,
+        needsClarification: false,
+      };
+    }
 
     // Check if prompt specifically relates to active entity context
     if (activeEntityId) {

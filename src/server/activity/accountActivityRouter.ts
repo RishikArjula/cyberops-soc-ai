@@ -18,15 +18,68 @@
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
+import crypto from 'node:crypto';
 import {
   AccountActivityService,
   AccountActivityServiceDeps,
   ServiceOperationResult,
 } from './accountActivityService';
 
+export interface SecurityEndpointRateLimitOptions {
+  maxAttempts?: number;
+  windowMs?: number;
+}
+
 export interface AccountActivityRouterOptions {
   service?: AccountActivityService;
   deps?: Partial<AccountActivityServiceDeps>;
+  securityRateLimit?: SecurityEndpointRateLimitOptions;
+}
+
+const DEFAULT_SECURITY_RATE_LIMIT_MAX = 15;
+const DEFAULT_SECURITY_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+
+class SlidingWindowRateLimiter {
+  private readonly maxAttempts: number;
+  private readonly windowMs: number;
+  private readonly buckets = new Map<string, number[]>();
+
+  constructor(options?: SecurityEndpointRateLimitOptions) {
+    this.maxAttempts =
+      typeof options?.maxAttempts === 'number' && options.maxAttempts > 0
+        ? options.maxAttempts
+        : DEFAULT_SECURITY_RATE_LIMIT_MAX;
+    this.windowMs =
+      typeof options?.windowMs === 'number' && options.windowMs > 0
+        ? options.windowMs
+        : DEFAULT_SECURITY_RATE_LIMIT_WINDOW_MS;
+  }
+
+  public consume(key: string): boolean {
+    const now = Date.now();
+    const cutoff = now - this.windowMs;
+    const existing = this.buckets.get(key) || [];
+    const recent = existing.filter((ts) => ts > cutoff);
+
+    if (recent.length >= this.maxAttempts) {
+      this.buckets.set(key, recent);
+      return false;
+    }
+
+    recent.push(now);
+    this.buckets.set(key, recent);
+
+    // Opportunistic bound to avoid unbounded memory growth under churn
+    if (this.buckets.size > 2000) {
+      for (const [bucketKey, timestamps] of this.buckets.entries()) {
+        if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= cutoff) {
+          this.buckets.delete(bucketKey);
+        }
+      }
+    }
+
+    return true;
+  }
 }
 
 const SPOOFED_IDENTITY_KEYS = [
@@ -51,6 +104,18 @@ function extractBearerToken(req: Request): string | null {
   }
   const token = authHeader.slice(7).trim();
   return token.length > 0 ? token : null;
+}
+
+function buildRateLimitKey(scope: string, req: Request, token: string): string {
+  const ip =
+    (typeof req.ip === 'string' && req.ip) ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${scope}:${ip}:${token}`)
+    .digest('hex');
+  return `${scope}:${digest}`;
 }
 
 function detectSpoofingFields(body: unknown): string | null {
@@ -89,6 +154,7 @@ export function createAccountActivityRouter(
 ): Router {
   const router = Router();
   const service = options.service || new AccountActivityService(options.deps);
+  const securityLimiter = new SlidingWindowRateLimiter(options.securityRateLimit);
 
   const guardRequest = (req: Request, res: Response): string | null => {
     const token = extractBearerToken(req);
@@ -176,9 +242,18 @@ export function createAccountActivityRouter(
       try {
         const token = guardRequest(req, res);
         if (!token) return;
+        if (!securityLimiter.consume(buildRateLimitKey('change_password', req, token))) {
+          res.status(429).json({
+            error: 'Too many password change attempts. Please wait a few minutes and try again.',
+            code: 'RATE_LIMITED',
+            activityRecorded: false,
+          });
+          return;
+        }
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
           currentPassword?: unknown;
           newPassword?: unknown;
+          confirmNewPassword?: unknown;
         };
         const result = await service.executeVerifiedPasswordChange(token, body);
         sendServiceResult(res, result);
@@ -194,8 +269,17 @@ export function createAccountActivityRouter(
       try {
         const token = guardRequest(req, res);
         if (!token) return;
+        if (!securityLimiter.consume(buildRateLimitKey('complete_recovery', req, token))) {
+          res.status(429).json({
+            error: 'Too many password reset attempts. Please wait a few minutes and try again.',
+            code: 'RATE_LIMITED',
+            activityRecorded: false,
+          });
+          return;
+        }
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
           newPassword?: unknown;
+          confirmNewPassword?: unknown;
         };
         const result = await service.executeVerifiedPasswordRecovery(token, body);
         sendServiceResult(res, result);

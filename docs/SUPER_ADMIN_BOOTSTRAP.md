@@ -131,9 +131,9 @@ npm run bootstrap:admin -- --confirm-project=your-project-id.supabase.co
 The designated administrator may now sign in to the application and access /admin.
 ```
 
-### 4.1 Staging Super Admin Bootstrap (`KRYPTRION_ENV=staging`)
+### 4.1 Optional Staging Super Admin Bootstrap Fallback (`KRYPTRION_ENV=staging`)
 
-> **Staging Status Notice:** The staging bootstrap command has been implemented and verified by offline validation tests, **but live bootstrap execution against `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) has not yet been run.** Complete staging database migrations and register the intended administrator account on staging first.
+> **Staging Retirement Notice:** Normal Dev Preview defaults to Production (`onmwasyzmijazlgpzot`). `KRYPTRION-STAGING` (`jeotpwugwxrpgnpnnlqj`) validation has completed (with migrations through `20261117000000_restrict_incident_tasks_update_policy.sql` applied and an approved `super_admin` account provisioned); the `bootstrap:admin:staging` script remains available strictly as an optional explicit fallback. Because `platform_bootstrap_state` enforces a single-use bootstrap lock, do not re-run bootstrap against an already initialized project.
 
 To bootstrap the dedicated staging project (`KRYPTRION-STAGING`, ref `jeotpwugwxrpgnpnnlqj`, region `ap-south-1`), use the explicit staging script on a POSIX shell (Linux, macOS, bash/WSL2; Windows CMD and PowerShell are not supported):
 

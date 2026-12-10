@@ -3,7 +3,15 @@ import { Menu, X, ArrowRight } from 'lucide-react';
 import { ThemeToggle } from '../common/ThemeToggle';
 import { BrandLogo } from '../common/BrandLogo';
 
-export type PublicRoute = 'home' | 'features' | 'about' | 'contact' | 'login' | 'register';
+export type PublicRoute =
+  | 'home'
+  | 'features'
+  | 'about'
+  | 'contact'
+  | 'login'
+  | 'register'
+  | 'forgot-password'
+  | 'reset-password';
 
 interface PublicHeaderProps {
   currentRoute: PublicRoute;

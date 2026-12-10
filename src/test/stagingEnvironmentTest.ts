@@ -27,6 +27,7 @@ import {
   STAGING_OUT_DIR,
   STAGING_PROJECT_REF,
   STAGING_SUPABASE_URL,
+  validateDefaultUrlParity,
   validateStagingUrlParity,
 } from '../server/env/environmentLoader';
 import {
@@ -36,8 +37,15 @@ import {
   sanitizeErrorMessage,
   validateBootstrapConfig,
 } from '../../scripts/bootstrapAdmin';
-import { resolveCopilotSupabaseUrl } from '../server/ai/copilotAuth';
+import {
+  resolveCopilotPublicClientKey,
+  resolveCopilotSupabaseUrl,
+} from '../server/ai/copilotAuth';
 import { resolveServerSupabaseEnv, resolveServerSupabaseUrl } from '../server/activity/accountActivityService';
+import {
+  isSupabaseConfigured,
+  resolveSupabaseKeyForUrl,
+} from '../lib/supabaseClient';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,7 +138,12 @@ async function runTests() {
   // =========================================================================
   console.log('\n-- Group 2: Explicit Staging Selection & No Inference --');
   {
-    assert(resolveKryprionEnvironment({}) === 'default', 'Unset KRYPTRION_ENV resolves to "default"');
+    assert(
+      resolveKryprionEnvironment({}) === 'default' &&
+        resolveKryprionEnvironment({ KRYPTRION_ENV: 'default' }) === 'default' &&
+        resolveKryprionEnvironment({ KRYPTRION_ENV: 'production' }) === 'default',
+      'Unset, "default", or "production" KRYPTRION_ENV resolves to "default"'
+    );
     assert(
       resolveKryprionEnvironment({
         NODE_ENV: 'staging',
@@ -673,6 +686,130 @@ async function runTests() {
         dHealth.environment === 'production' && dHealth.kryprionEnv === undefined,
         'Default production server behavior remains completely unchanged when KRYPTRION_ENV is unset'
       );
+
+      // Case E: Default/Production URL parity validation & cross-project key rejection
+      const PROD_URL = 'https://onmwasyzmijazlgpzot.supabase.co';
+      const defaultParityOk = validateDefaultUrlParity({
+        SUPABASE_URL: `${PROD_URL}/`,
+        VITE_SUPABASE_URL: 'HTTPS://ONMWASYZMIJAZLGPZOT.SUPABASE.CO:443',
+      });
+      assert(
+        defaultParityOk.ok &&
+          defaultParityOk.configured &&
+          defaultParityOk.resolvedUrl === PROD_URL &&
+          defaultParityOk.projectRef === 'onmwasyzmijazlgpzot',
+        'validateDefaultUrlParity normalizes and accepts matching Production SUPABASE_URL and VITE_SUPABASE_URL'
+      );
+
+      const defaultParityMismatch = validateDefaultUrlParity({
+        SUPABASE_URL: PROD_URL,
+        VITE_SUPABASE_URL: STAGING_SUPABASE_URL,
+      });
+      assert(
+        !defaultParityMismatch.ok &&
+          defaultParityMismatch.reason === 'parity_mismatch' &&
+          Boolean(defaultParityMismatch.error?.includes('mismatch')),
+        'validateDefaultUrlParity fails closed on Production/Staging URL mismatch'
+      );
+
+      const defaultInvalidWithSecret = validateDefaultUrlParity({
+        SUPABASE_URL: 'https://user:supersecret@onmwasyzmijazlgpzot.supabase.co',
+      });
+      assert(
+        !defaultInvalidWithSecret.ok &&
+          defaultInvalidWithSecret.reason === 'invalid' &&
+          !defaultInvalidWithSecret.error?.includes('supersecret'),
+        'validateDefaultUrlParity rejects invalid/credentialed URLs without leaking credentials'
+      );
+
+      // Case F: Default server ignores .env.staging* files and fails closed on URL mismatch
+      const prodIsolationDir = makeTempDir('kryp-prod-iso-');
+      try {
+        writeFile(
+          prodIsolationDir,
+          '.env',
+          `VITE_SUPABASE_URL=${PROD_URL}\nSUPABASE_URL=${PROD_URL}\n`
+        );
+        writeFile(
+          prodIsolationDir,
+          '.env.staging',
+          `VITE_SUPABASE_URL=${STAGING_SUPABASE_URL}\n`
+        );
+        writeFile(
+          prodIsolationDir,
+          '.env.staging.server',
+          `SUPABASE_URL=${STAGING_SUPABASE_URL}\nSTAGING_SECRET_SHOULD_NOT_LOAD=secret-val\n`
+        );
+        delete process.env.KRYPTRION_ENV;
+        delete process.env.SUPABASE_URL;
+        delete process.env.VITE_SUPABASE_URL;
+        delete process.env.STAGING_SECRET_SHOULD_NOT_LOAD;
+        process.env.NODE_ENV = 'development';
+
+        const prodDevSrv = await createServer({ envPaths: { rootDir: prodIsolationDir } });
+        await new Promise<void>((resolve) => prodDevSrv.httpServer.listen(0, '127.0.0.1', resolve));
+        const pAddr = prodDevSrv.httpServer.address();
+        const pPort = typeof pAddr === 'object' && pAddr ? pAddr.port : 0;
+        const pHealth = (await (await fetch(`http://127.0.0.1:${pPort}/healthz`)).json()) as {
+          environment?: string;
+          kryprionEnv?: string;
+        };
+        await prodDevSrv.close();
+        assert(
+          pHealth.environment === 'development' &&
+            pHealth.kryprionEnv === undefined &&
+            process.env.VITE_SUPABASE_URL === PROD_URL &&
+            process.env.SUPABASE_URL === PROD_URL &&
+            process.env.STAGING_SECRET_SHOULD_NOT_LOAD === undefined,
+          'Default server resolves Production .env URLs cleanly and ignores .env.staging / .env.staging.server'
+        );
+
+        process.env.SUPABASE_URL = PROD_URL;
+        process.env.VITE_SUPABASE_URL = STAGING_SUPABASE_URL;
+        let defaultMismatchThrew = false;
+        try {
+          await createServer({ envPaths: { rootDir: prodIsolationDir } });
+        } catch (err) {
+          defaultMismatchThrew =
+            err instanceof Error && err.message.includes('[KRYPTRION Env Error]');
+        }
+        assert(
+          defaultMismatchThrew,
+          'Default server createServer() fails closed before serving when SUPABASE_URL and VITE_SUPABASE_URL mismatch'
+        );
+      } finally {
+        fs.rmSync(prodIsolationDir, { recursive: true, force: true });
+      }
+
+      // Case G: Cross-project Staging JWT cannot silently take precedence over Production publishable key
+      const makeTestJwtWithRef = (ref: string) => {
+        const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+        const b = Buffer.from(JSON.stringify({ iss: 'supabase', ref, role: 'anon' })).toString('base64url');
+        return `${h}.${b}.sig`;
+      };
+      const stagingRefJwt = makeTestJwtWithRef(STAGING_PROJECT_REF);
+      const prodRefJwt = makeTestJwtWithRef('onmwasyzmijazlgpzot');
+      const prodPublishable = 'sb_publishable_prod_0123456789abcdef';
+
+      assert(
+        isSupabaseConfigured(PROD_URL, stagingRefJwt) === false &&
+          isSupabaseConfigured(PROD_URL, prodRefJwt) === true &&
+          resolveSupabaseKeyForUrl(PROD_URL, stagingRefJwt, prodPublishable) === prodPublishable &&
+          resolveSupabaseKeyForUrl(PROD_URL, prodRefJwt, prodPublishable) === prodRefJwt,
+        'Cross-project Staging JWT fails closed and cannot silently shadow a matching Production key'
+      );
+
+      const keyEnv = {
+        SUPABASE_URL: PROD_URL,
+        VITE_SUPABASE_URL: PROD_URL,
+        VITE_SUPABASE_ANON_KEY: stagingRefJwt,
+        VITE_SUPABASE_PUBLISHABLE_KEY: prodPublishable,
+      };
+      assert(
+        resolveCopilotPublicClientKey(keyEnv, PROD_URL) === prodPublishable &&
+          resolveServerSupabaseEnv(keyEnv).clientKey === prodPublishable,
+        'Backend Copilot and AccountActivity key resolvers skip mismatched Staging anon JWT in favor of matching Production key'
+      );
     } finally {
       for (const k of Object.keys(process.env)) {
         if (!(k in prevEnv)) delete process.env[k];
@@ -915,7 +1052,7 @@ async function runTests() {
         pkg.scripts.start === 'node server.ts' &&
         pkg.scripts.preview === 'vite preview' &&
         pkg.scripts['bootstrap:admin'] === 'tsx scripts/bootstrapAdmin.ts',
-      'All existing production package.json scripts remain unchanged'
+      'Default dev script runs standard tsx server.ts (Production default) while production/default package.json scripts remain intact'
     );
     assert(
       pkg.scripts['dev:staging'] === 'KRYPTRION_ENV=staging tsx server.ts' &&

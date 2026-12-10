@@ -11,10 +11,10 @@
  *    - Asserts no client file imports @google/genai or references VITE_GEMINI_API_KEY
  *    - Asserts no AI navigation module was added to the sidebar for any role
  *    - Asserts sidebar module counts remain strictly:
- *        * soc_analyst: 6
+ *        * soc_analyst: 10
  *        * security_engineer: 4
- *        * it_operations: 3
- *        * super_admin: 2
+ *        * it_operations: 6
+ *        * super_admin: 3
  * 3. Advisory UI & Human-in-the-Loop Integrity:
  *    - Mandatory advisory badges on AI response turns
  *    - Authoritative backend role boundaries preserved
@@ -23,6 +23,7 @@
 
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import http from 'node:http';
 import { createServer } from '../../server.ts';
 import { UserProfile } from '../types/auth';
 import { LocalAlertRepository } from '../repositories/local/LocalAlertRepository';
@@ -138,8 +139,8 @@ async function runCopilotUiIntegrationTests() {
     (v) => v !== 'profile'
   );
   assert(
-    analystViews.length === 6,
-    `Test: SOC Analyst authorized views count strictly maintains exactly 6 modules (got ${analystViews.length})`
+    analystViews.length === 10,
+    `Test: SOC Analyst authorized views count strictly maintains 10 modules (got ${analystViews.length})`
   );
 
   const engineerViews = AuthorizationService.ROLE_AUTHORIZED_VIEWS.security_engineer.filter(
@@ -147,27 +148,33 @@ async function runCopilotUiIntegrationTests() {
   );
   assert(
     engineerViews.length === 4,
-    `Test: Security Engineer authorized views count strictly maintains exactly 4 modules (got ${engineerViews.length})`
+    `Test: Security Engineer authorized views count strictly maintains 4 modules (got ${engineerViews.length})`
   );
 
   const itOpsViews = AuthorizationService.ROLE_AUTHORIZED_VIEWS.it_operations.filter(
     (v) => v !== 'profile'
   );
   assert(
-    itOpsViews.length === 4,
-    `Test: IT Operations authorized views count strictly maintains exactly 4 modules (got ${itOpsViews.length})`
+    itOpsViews.length === 6,
+    `Test: IT Operations authorized views count strictly maintains 6 modules (got ${itOpsViews.length})`
   );
   assert(
-    ['tasks', 'alerts', 'network', 'audit'].every((view) => itOpsViews.includes(view)),
-    'Test: IT Operations authorized views correspond to Tasks, Scoped Alerts, Network Flows, and Audit Trail'
+    ['itops_overview', 'itops_techniques', 'itops_mitigations', 'tasks', 'alerts', 'audit'].every((view) =>
+      itOpsViews.includes(view)
+    ),
+    'Test: IT Operations authorized views correspond to IT Ops Knowledge modules, Tasks, Scoped Alerts, and Audit Trail'
   );
 
   const adminViews = AuthorizationService.ROLE_AUTHORIZED_VIEWS.super_admin.filter(
     (v) => v !== 'profile'
   );
   assert(
-    adminViews.length === 2,
-    `Test: Super Admin authorized views count strictly maintains exactly 2 modules (got ${adminViews.length})`
+    adminViews.length === 3,
+    `Test: Super Admin authorized views count strictly maintains 3 modules (got ${adminViews.length})`
+  );
+  assert(
+    ['admin', 'platform_intelligence', 'audit'].every((view) => adminViews.includes(view)),
+    'Test: Super Admin authorized views correspond to Platform Administration, Platform Intelligence, and Audit Trail'
   );
 
   const sidebarContent = readFileSync(
@@ -213,15 +220,125 @@ async function runCopilotUiIntegrationTests() {
     serverInstance.httpServer.on('error', reject);
   });
 
-  // Temporarily hook global fetch to redirect /api/copilot to test port
-  const originalFetch = global.fetch;
-  global.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    let urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (urlStr.startsWith('/api/copilot')) {
-      urlStr = `http://127.0.0.1:${TEST_PORT}${urlStr}`;
+  // Provide a real node:http-backed XMLHttpRequest shim in Node.js to route /api/copilot to TEST_PORT
+  const originalXMLHttpRequest = (globalThis as any).XMLHttpRequest;
+  let simulateNextXhrMode: 'normal' | 'network_error' | 'timeout' | 'server_500' = 'normal';
+
+  class TestNodeXMLHttpRequest {
+    public status = 0;
+    public responseText = '';
+    public timeout = 0;
+    public onload: (() => void) | null = null;
+    public onerror: (() => void) | null = null;
+    public ontimeout: (() => void) | null = null;
+    public onabort: (() => void) | null = null;
+
+    private method = 'GET';
+    private url = '';
+    private reqHeaders: Record<string, string> = {};
+    private resHeaders: Record<string, string | string[] | undefined> = {};
+    private activeReq: http.ClientRequest | null = null;
+    private aborted = false;
+
+    open(method: string, url: string) {
+      this.method = method;
+      this.url = url;
     }
-    return originalFetch(urlStr, init);
-  };
+
+    setRequestHeader(name: string, value: string) {
+      this.reqHeaders[name] = value;
+    }
+
+    getResponseHeader(name: string): string | null {
+      const val = this.resHeaders[name.toLowerCase()];
+      if (Array.isArray(val)) return val.join(', ');
+      return typeof val === 'string' ? val : null;
+    }
+
+    abort() {
+      this.aborted = true;
+      if (this.activeReq) {
+        this.activeReq.destroy();
+      }
+      this.onabort?.();
+    }
+
+    send(body?: string | null) {
+      const mode = simulateNextXhrMode;
+      simulateNextXhrMode = 'normal';
+
+      if (mode === 'network_error') {
+        queueMicrotask(() => {
+          if (!this.aborted) this.onerror?.();
+        });
+        return;
+      }
+
+      if (mode === 'timeout') {
+        queueMicrotask(() => {
+          if (!this.aborted) this.ontimeout?.();
+        });
+        return;
+      }
+
+      if (mode === 'server_500') {
+        queueMicrotask(() => {
+          if (this.aborted) return;
+          this.status = 500;
+          this.responseText = JSON.stringify({
+            error: 'Simulated internal error',
+            code: 'INTERNAL_COPILOT_ERROR',
+          });
+          this.onload?.();
+        });
+        return;
+      }
+
+      const targetPath = this.url.startsWith('/api/copilot')
+        ? this.url
+        : new URL(this.url).pathname + new URL(this.url).search;
+
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: TEST_PORT,
+          path: targetPath,
+          method: this.method,
+          headers: this.reqHeaders,
+          timeout: this.timeout > 0 ? this.timeout : undefined,
+        },
+        (res) => {
+          this.resHeaders = res.headers;
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+          res.on('end', () => {
+            if (this.aborted) return;
+            this.status = res.statusCode || 0;
+            this.responseText = Buffer.concat(chunks).toString('utf8');
+            this.onload?.();
+          });
+        }
+      );
+
+      this.activeReq = req;
+
+      req.on('timeout', () => {
+        req.destroy();
+        if (!this.aborted) this.ontimeout?.();
+      });
+
+      req.on('error', () => {
+        if (!this.aborted) this.onerror?.();
+      });
+
+      if (body) {
+        req.write(body);
+      }
+      req.end();
+    }
+  }
+
+  (globalThis as any).XMLHttpRequest = TestNodeXMLHttpRequest;
 
   try {
     // 1. Successful advisory chat
@@ -331,6 +448,76 @@ async function runCopilotUiIntegrationTests() {
     }
     assert(emptyPromptCaught, 'Test: Empty prompt caught and handled safely');
 
+    // 8. Verify copilotClientService.ts uses XMLHttpRequest and does not call fetch()
+    const clientServiceSource = readFileSync(
+      resolve(process.cwd(), 'src/services/copilotClientService.ts'),
+      'utf8'
+    );
+    assert(
+      clientServiceSource.includes('new XMLHttpRequest()') && !/\bfetch\s*\(/.test(clientServiceSource),
+      'Test: copilotClientService.ts uses XMLHttpRequest and contains zero fetch() calls'
+    );
+
+    // 9. Transport error handling: XHR network error
+    let networkErrCaught = false;
+    simulateNextXhrMode = 'network_error';
+    try {
+      await sendCopilotMessage({ prompt: 'Test network error', contextType: 'general_soc' }, 'analyst_token');
+    } catch (err: unknown) {
+      if (err instanceof CopilotClientError) {
+        networkErrCaught = true;
+        assert(err.status === 0 && err.code === 'NETWORK_FAILURE', 'Test: XHR onerror maps to NETWORK_FAILURE (status 0)');
+      }
+    }
+    assert(networkErrCaught, 'Test: XHR network error caught cleanly');
+
+    // 10. Transport error handling: XHR timeout
+    let timeoutErrCaught = false;
+    simulateNextXhrMode = 'timeout';
+    try {
+      await sendCopilotMessage({ prompt: 'Test timeout', contextType: 'general_soc' }, 'analyst_token');
+    } catch (err: unknown) {
+      if (err instanceof CopilotClientError) {
+        timeoutErrCaught = true;
+        assert(err.status === 504 && err.code === 'REQUEST_TIMEOUT', 'Test: XHR ontimeout maps to REQUEST_TIMEOUT (status 504)');
+      }
+    }
+    assert(timeoutErrCaught, 'Test: XHR timeout caught cleanly');
+
+    // 11. Transport error handling: pre-aborted AbortSignal
+    let abortErrCaught = false;
+    const abortController = new AbortController();
+    abortController.abort();
+    try {
+      await sendCopilotMessage(
+        { prompt: 'Test abort', contextType: 'general_soc' },
+        'analyst_token',
+        { signal: abortController.signal }
+      );
+    } catch (err: unknown) {
+      if (err instanceof CopilotClientError) {
+        abortErrCaught = true;
+        assert(err.status === 0 && err.code === 'REQUEST_ABORTED', 'Test: Aborted signal maps to REQUEST_ABORTED (status 0)');
+      }
+    }
+    assert(abortErrCaught, 'Test: Aborted request caught cleanly');
+
+    // 12. HTTP 500 JSON error preservation
+    let http500Caught = false;
+    simulateNextXhrMode = 'server_500';
+    try {
+      await sendCopilotMessage({ prompt: 'Test 500', contextType: 'general_soc' }, 'analyst_token');
+    } catch (err: unknown) {
+      if (err instanceof CopilotClientError) {
+        http500Caught = true;
+        assert(
+          err.status === 500 && err.code === 'INTERNAL_COPILOT_ERROR',
+          'Test: HTTP 500 JSON error preserves status 500 and error code'
+        );
+      }
+    }
+    assert(http500Caught, 'Test: HTTP 500 response caught cleanly');
+
     // -------------------------------------------------------------------------
     // Test Group 4: UI Component Invariants & Code Structure
     // -------------------------------------------------------------------------
@@ -374,7 +561,7 @@ async function runCopilotUiIntegrationTests() {
     console.error('Fatal error in UI test runner:', err);
     failed++;
   } finally {
-    global.fetch = originalFetch;
+    (globalThis as any).XMLHttpRequest = originalXMLHttpRequest;
     await serverInstance.close();
   }
 

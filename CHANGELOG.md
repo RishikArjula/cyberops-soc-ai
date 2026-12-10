@@ -1,9 +1,42 @@
 # Changelog
 
-All notable changes to the **KRYPTION** AI SOC Alert Triage and Incident Response Platform will be documented in this file.
+All notable changes to the **KRYPTRION** AI SOC Alert Triage and Incident Response Platform will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [1.5.0] - 2026-12-10
+
+### Added
+- **Hybrid AI Copilot Integration (`src/server/ai/ragClient.ts`, `copilotRouter.ts`):**
+  - Added conservative server-to-server routing (`shouldRouteToExternalRag`) dispatching unambiguous general cybersecurity knowledge queries to the separate Render Python RAG backend (`POST ${RAG_API_BASE_URL}/api/v1/chat`) across all four approved roles while preserving operational queries on Express + request-scoped Supabase RLS + Gemini.
+  - Enforced HTTPS validation in production, `redirect: 'error'`, verified Bearer JWT forwarding, strict `{ question }` payload isolation, 28-second timeout, 1 MB response cap, strict schema validation, PDF source/page citation formatting, and safe abstention on zero or unverified retrieval.
+- **Copilot Resilience, Rate-Limit & Circuit-Breaker Architecture (`src/server/ai/copilotResilience.ts`, `copilotUsageControl.ts`):**
+  - Implemented single-layer bounded retries (max 2 retries, exponential backoff with equal jitter, 6,000 ms retry budget, `Retry-After` parsing) exclusively for confirmed transient failures while keeping 400/401/403 RBAC denials, 404, 422, and billing/daily `QUOTA_EXHAUSTED` non-retryable.
+  - Added independent per-provider circuit breakers (`gemini` and `rag`; 5 consecutive logical transient failures, 30-second cooldown, single half-open probe).
+  - Upgraded usage controls to 20 requests/minute/user, max 2 concurrent requests/user, duplicate in-flight submission deduplication, and max 5 global concurrent requests.
+  - Added `X-Request-Id` correlation headers, privacy-safe structured diagnostic logs, client-disconnect cancellation (`AbortSignal` propagation across Express, resilience loop, RAG, and Gemini), and structured frontend error handling in `copilotClientService.ts`, `useCopilot.ts`, and `CopilotDrawer.tsx`.
+- **Baseline HTTP Security Headers (`server.ts`):**
+  - Added safe baseline response headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`) without breaking iframe embedding or SPA functionality.
+- **Expanded Copilot Test Matrix:**
+  - Wired all 11 Copilot automated suites into `npm run test:copilot` (`copilotBackendTest.ts`, `copilotClientServiceTest.ts`, `copilotGlobalIntentGroundingTest.ts`, `copilotHostAlertQualityTest.ts`, `copilotHybridRagTest.ts`, `copilotOperationalFourRolesTest.ts`, `copilotPhase1AutomaticContextTest.ts`, `copilotPhase2RagTest.ts`, `copilotRequestScopedRlsTest.ts`, `copilotResilienceTest.ts`, `copilotUiTest.ts`).
+
+### Changed
+- **Host & Alert Response Quality (`copilotContextAssembler.ts`, `copilotResponseFormatter.ts`):**
+  - Separated **Host Overview** and **Associated Alert Analysis** sections using only authorized database-returned fields, distinguishing observed endpoint telemetry from inferred attacker behavior.
+- **Global Intent Detection & Citation Grounding (`copilotIntentDetector.ts`, `copilotResponseFormatter.ts`, `CopilotMarkdown.tsx`):**
+  - Improved general cybersecurity conceptual intent detection across phrasing variations for all four roles.
+  - Rendered each citation individually, separated Live Operational Evidence (`[ALERT-...]`, `[TASK-...]`, `[AUDIT-...]`) from Knowledge Base RAG Evidence (`[KNOW-...]`, `[source.pdf (p. N)]`), stripped unretrieved citations, and standardized unknown-answer handling.
+- **Package & Documentation Hygiene (`package.json`, `README.md`, `docs/ENVIRONMENT_CONFIGURATION.md`):**
+  - Renamed package from `react-example` (`0.0.0`) to `kryptrion-soc-platform` (`1.5.0`).
+  - Standardized `KRYPTRION` naming, updated Hybrid Copilot & API endpoint docs, documented `RAG_API_BASE_URL`, and fixed `SUPABASE_URL`/`VITE_SUPABASE_URL` sample parity in `README.md`.
+
+### Security
+- Removed unintended public AI Studio artifacts from `public/assets/aistudio/` and excluded `public/assets/aistudio/` in `.gitignore`.
+- Patched transitive dependency security advisories via compatible `overrides`: `body-parser` (`1.20.8` -> `1.20.9`) and `ws` (`8.22.0` -> `8.23.2`), bringing `bun audit` to 0 vulnerabilities.
+- Hardened `copilotRouter.ts` error logging to redact emails and secrets while logging correlation `requestId` and internal `userId` only.
 
 ---
 

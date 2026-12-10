@@ -66,7 +66,8 @@ type WorkspaceView =
   | 'tasks'
   | 'audit'
   | 'profile'
-  | 'admin';
+  | 'admin'
+  | 'platform_intelligence';
 
 const ALL_SIDEBAR_NAV_ITEMS: Array<{
   id: WorkspaceView;
@@ -85,6 +86,11 @@ const ALL_SIDEBAR_NAV_ITEMS: Array<{
     label: () => 'Platform Administration',
     authorizedRoles: ['super_admin'],
     primaryRole: 'super_admin',
+  },
+  {
+    id: 'platform_intelligence',
+    label: () => 'Platform Intelligence',
+    authorizedRoles: ['super_admin'],
   },
   // SOC Analyst Six Independent Knowledge Modules
   {
@@ -253,11 +259,12 @@ async function main() {
     assert(!ids.includes('admin'), 'Must NOT have admin');
   });
 
-  runTest('Test 4: Super Admin has exactly 2 authorized sidebar modules (Admin, Audit)', () => {
+  runTest('Test 4: Super Admin has exactly 3 authorized sidebar modules (Admin, Platform Intelligence, Audit)', () => {
     const items = getVisibleSidebarItems(admin.role);
-    assert(items.length === 2, `Expected 2 modules, got ${items.length}`);
+    assert(items.length === 3, `Expected 3 modules, got ${items.length}`);
     const ids = items.map((i) => i.id);
     assert(ids.includes('admin'), 'Must have admin');
+    assert(ids.includes('platform_intelligence'), 'Must have platform_intelligence');
     assert(ids.includes('audit'), 'Must have audit');
     assert(!ids.includes('profile'), 'Must NOT have profile in sidebar');
 
@@ -302,7 +309,7 @@ async function main() {
   console.log('\n-- Group 2: Direct URL Hash Routing & Authorization Fallbacks --');
 
   runTest('Test 6: IT Operations direct hash access to unauthorized views falls back to default view "itops_overview"', () => {
-    const unauthorizedViews: WorkspaceView[] = ['admin', 'mitre', 'investigations', 'playbooks', 'overview'];
+    const unauthorizedViews: WorkspaceView[] = ['admin', 'platform_intelligence', 'mitre', 'investigations', 'playbooks', 'overview'];
     for (const view of unauthorizedViews) {
       const isAllowed = AuthorizationService.isViewAuthorized(itOps.role, view);
       assert(!isAllowed, `IT Ops must NOT be authorized for ${view}`);
@@ -313,6 +320,7 @@ async function main() {
   });
 
   runTest('Test 7: Super Admin direct hash access to operational views falls back to default view "admin"', () => {
+    assert(AuthorizationService.isViewAuthorized(admin.role, 'platform_intelligence'), 'Super Admin must be authorized for platform_intelligence');
     const operationalViews: WorkspaceView[] = ['alerts', 'tasks', 'investigations', 'playbooks', 'mitre', 'overview'];
     for (const view of operationalViews) {
       const isAllowed = AuthorizationService.isViewAuthorized(admin.role, view);
@@ -322,14 +330,16 @@ async function main() {
     }
   });
 
-  runTest('Test 8: Security Engineer direct hash access to admin or tasks falls back to default view "seceng_overview"', () => {
+  runTest('Test 8: Security Engineer direct hash access to admin, platform_intelligence, or tasks falls back to default view "seceng_overview"', () => {
     assert(!AuthorizationService.isViewAuthorized(engineer.role, 'admin'), 'Security Engineer must NOT be authorized for admin');
+    assert(!AuthorizationService.isViewAuthorized(engineer.role, 'platform_intelligence'), 'Security Engineer must NOT be authorized for platform_intelligence');
     assert(!AuthorizationService.isViewAuthorized(engineer.role, 'tasks'), 'Security Engineer must NOT be authorized for tasks');
     assert(AuthorizationService.getDefaultViewForRole(engineer.role) === 'seceng_overview', 'Default view must be seceng_overview');
   });
 
-  runTest('Test 8b: SOC Analyst direct hash access to mitre, tasks, or admin falls back to default view "overview"', () => {
+  runTest('Test 8b: SOC Analyst direct hash access to mitre, tasks, admin, or platform_intelligence falls back to default view "overview"', () => {
     assert(!AuthorizationService.isViewAuthorized(analyst.role, 'admin'), 'SOC Analyst must NOT be authorized for admin');
+    assert(!AuthorizationService.isViewAuthorized(analyst.role, 'platform_intelligence'), 'SOC Analyst must NOT be authorized for platform_intelligence');
     assert(!AuthorizationService.isViewAuthorized(analyst.role, 'mitre'), 'SOC Analyst must NOT be authorized for mitre');
     assert(!AuthorizationService.isViewAuthorized(analyst.role, 'tasks'), 'SOC Analyst must NOT be authorized for tasks');
     assert(AuthorizationService.getDefaultViewForRole(analyst.role) === 'overview', 'Default view must be overview');

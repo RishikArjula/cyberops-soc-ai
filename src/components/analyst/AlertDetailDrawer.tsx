@@ -743,6 +743,10 @@ export const AlertDetailDrawer: React.FC<AlertDetailDrawerProps> = ({
                 <p className="text-xs text-slate-500 italic p-3 bg-slate-50 dark:bg-slate-950 rounded border border-slate-200 dark:border-slate-800">
                   Private analyst investigation notes and findings are restricted to SOC Analysts under strict role isolation.
                 </p>
+              ) : alert.analystNotesUnavailable ? (
+                <p className="text-xs text-amber-700 dark:text-amber-300 italic p-3 bg-amber-50 dark:bg-amber-950/40 rounded border border-amber-200 dark:border-amber-800">
+                  Analyst investigation notes could not be retrieved right now due to a repository error.
+                </p>
               ) : alert.analystNotes.length === 0 ? (
                 <p className="text-xs text-slate-500 italic p-3 bg-slate-50 dark:bg-slate-950 rounded border border-slate-200 dark:border-slate-800">
                   No analyst notes recorded yet.

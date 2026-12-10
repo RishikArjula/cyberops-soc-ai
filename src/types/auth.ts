@@ -101,11 +101,11 @@ export interface PasswordValidationResult {
   requirements: PasswordRequirementCheck[];
 }
 
-export const MIN_PASSWORD_LENGTH = 12;
+export const MIN_PASSWORD_LENGTH = 8;
 
 /**
  * Validates new password complexity against KRYPTRION account security policy:
- * - Minimum 12 characters
+ * - Minimum 8 characters
  * - At least one uppercase letter (A-Z)
  * - At least one lowercase letter (a-z)
  * - At least one number (0-9)
@@ -217,6 +217,45 @@ export function validatePasswordStrength(
     score,
     unmetRequirements,
     requirements,
+  };
+}
+
+/**
+ * Validates Reset Password / Registration password + confirmation inputs.
+ */
+export function validateResetPasswordInput(input: {
+  newPassword: string;
+  confirmNewPassword: string;
+}): {
+  valid: boolean;
+  error?: string;
+  passwordValidation: PasswordValidationResult;
+} {
+  const newPassword = typeof input.newPassword === 'string' ? input.newPassword : '';
+  const confirmNewPassword =
+    typeof input.confirmNewPassword === 'string' ? input.confirmNewPassword : '';
+
+  const passwordValidation = validatePasswordStrength(newPassword);
+
+  if (!passwordValidation.valid) {
+    return {
+      valid: false,
+      error: passwordValidation.error || 'Password does not meet security requirements.',
+      passwordValidation,
+    };
+  }
+
+  if (newPassword !== confirmNewPassword) {
+    return {
+      valid: false,
+      error: 'Passwords do not match. Please re-enter your confirmation password.',
+      passwordValidation,
+    };
+  }
+
+  return {
+    valid: true,
+    passwordValidation,
   };
 }
 

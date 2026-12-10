@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "kryptrion-soc-platform",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -19,9 +19,10 @@
     "bootstrap:admin:staging": "KRYPTRION_ENV=staging tsx scripts/bootstrapAdmin.ts",
     "test": "tsx src/test/sanityCheck.ts && tsx src/test/copilotBackendTest.ts && tsx src/test/copilotPhase1AutomaticContextTest.ts && tsx src/test/copilotPhase2RagTest.ts && tsx src/test/publicHeaderScrollTest.ts && tsx src/test/scrollVerificationTest.ts && tsx src/test/scrollIsolationComprehensiveTest.ts && tsx src/test/sidebarBrandingLoadingTest.ts && tsx src/test/profileEditingTest.ts && tsx src/test/avatarManagementTest.ts && tsx src/test/accountSecurityTest.ts && tsx src/test/sessionsAndPreferencesTest.ts && tsx src/test/accountActivityTest.ts",
     "test:staging": "tsx src/test/stagingEnvironmentTest.ts",
-    "test:copilot": "tsx src/test/copilotBackendTest.ts && tsx src/test/copilotPhase1AutomaticContextTest.ts && tsx src/test/copilotPhase2RagTest.ts",
+    "test:copilot": "tsx src/test/copilotBackendTest.ts && tsx src/test/copilotClientServiceTest.ts && tsx src/test/copilotGlobalIntentGroundingTest.ts && tsx src/test/copilotHostAlertQualityTest.ts && tsx src/test/copilotHybridRagTest.ts && tsx src/test/copilotOperationalFourRolesTest.ts && tsx src/test/copilotPhase1AutomaticContextTest.ts && tsx src/test/copilotPhase2RagTest.ts && tsx src/test/copilotRequestScopedRlsTest.ts && tsx src/test/copilotResilienceTest.ts && tsx src/test/copilotUiTest.ts",
     "test:copilot:phase1": "tsx src/test/copilotPhase1AutomaticContextTest.ts",
     "test:copilot:phase2": "tsx src/test/copilotPhase2RagTest.ts",
+    "test:copilot:hybrid": "tsx src/test/copilotHybridRagTest.ts",
     "test:auth": "tsx src/test/authAndGovernanceTest.ts",
     "test:profile": "tsx src/test/profileEditingTest.ts",
     "test:avatar": "tsx src/test/avatarManagementTest.ts",
@@ -53,5 +54,9 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "overrides": {
+    "body-parser": "~1.20.9",
+    "ws": "^8.23.0"
   }
 }

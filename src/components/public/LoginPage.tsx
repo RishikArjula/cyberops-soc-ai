@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Shield,
   Lock,
@@ -15,27 +15,42 @@ import {
   KeyRound,
   CheckCircle2,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import {
+  useAuth,
+  isRecoverySession,
+  isVerifiedRecoverySession,
+} from '../../context/AuthContext';
 import {
   UserRole,
   DEMO_PERSONAS,
   MIN_PASSWORD_LENGTH,
   validatePasswordStrength,
+  validateResetPasswordInput,
 } from '../../types/auth';
-import { isSupabaseConfigured } from '../../lib/supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  extractInitialAuthCallbackSnapshot,
+  consumeInitialAuthCallbackError,
+} from '../../lib/supabaseClient';
 import { BrandLogo } from '../common/BrandLogo';
 
 export type AuthPageMode = 'signin' | 'register' | 'forgot_password' | 'reset_password' | 'confirmation';
 
 interface LoginPageProps {
   initialMode?: 'signin' | 'register' | 'forgot_password' | 'reset_password';
+  initialSuccessMessage?: string | null;
+  onClearInitialSuccessMessage?: () => void;
   onLoginSuccess: () => void;
   onNavigate?: (route: any) => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   initialMode = 'signin',
+  initialSuccessMessage = null,
+  onClearInitialSuccessMessage,
   onLoginSuccess,
+  onNavigate,
 }) => {
   const {
     loginAs,
@@ -44,23 +59,31 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     requestPasswordReset,
     updatePassword,
     verifyEmailOtp,
+    verifyRecoveryOtp,
+    cancelPasswordRecovery,
     isPasswordRecovery,
     isAuthenticated,
+    isAuthReady,
     currentUser,
     rememberMe,
     setRememberMe,
   } = useAuth();
   const isLive = isSupabaseConfigured();
 
-  // Auto-redirect to authorized workspace if already authenticated and approved
-  useEffect(() => {
-    if (isAuthenticated && currentUser?.accountStatus === 'approved') {
-      onLoginSuccess();
-    }
-  }, [isAuthenticated, currentUser?.accountStatus, onLoginSuccess]);
-
   // Mode: 'signin' | 'register' | 'forgot_password' | 'reset_password' | 'confirmation'
   const [mode, setMode] = useState<AuthPageMode>(initialMode);
+
+  // Auto-redirect to authorized workspace ONLY when not in password recovery/reset flow
+  useEffect(() => {
+    if (
+      isAuthenticated &&
+      currentUser?.accountStatus === 'approved' &&
+      !isPasswordRecovery &&
+      mode !== 'reset_password'
+    ) {
+      onLoginSuccess();
+    }
+  }, [isAuthenticated, currentUser?.accountStatus, isPasswordRecovery, mode, onLoginSuccess]);
 
   // Sign In form states
   const [email, setEmail] = useState(isLive ? '' : 'alex.mercer@soc.internal');
@@ -73,6 +96,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
 
   // Recovery / Reset Password states
   const [recoveryEmail, setRecoveryEmail] = useState('');
@@ -80,7 +104,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [resetSuccessStatus, setResetSuccessStatus] = useState<string | null>(null);
+  const [signInSuccessMessage, setSignInSuccessMessage] = useState<string | null>(
+    initialSuccessMessage
+  );
+  const [recoverySessionStatus, setRecoverySessionStatus] = useState<'checking' | 'valid' | 'invalid'>(
+    () => (isLive ? 'checking' : 'valid')
+  );
+  const [isVerifyingRecovery, setIsVerifyingRecovery] = useState(false);
+  const urlErrorLockRef = useRef(false);
+  const resetCompletedLockRef = useRef(false);
+  const forgotPasswordNavLockRef = useRef(false);
 
   // Registration Confirmation & Email Verification state
   const [registeredEmail, setRegisteredEmail] = useState('');
@@ -91,52 +126,107 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const regPasswordStrength = useMemo(
+    () => validatePasswordStrength(regPassword),
+    [regPassword]
+  );
+  const regPasswordsMatch =
+    regConfirmPassword.length > 0 && regPassword === regConfirmPassword;
+  const regPasswordsMismatch =
+    regConfirmPassword.length > 0 && regPassword !== regConfirmPassword;
+
+  const resetPasswordStrength = useMemo(
+    () => validatePasswordStrength(newPassword),
+    [newPassword]
+  );
+  const resetPasswordsMatch =
+    confirmNewPassword.length > 0 && newPassword === confirmNewPassword;
+  const resetPasswordsMismatch =
+    confirmNewPassword.length > 0 && newPassword !== confirmNewPassword;
+
   useEffect(() => {
+    if (initialSuccessMessage) {
+      setSignInSuccessMessage(initialSuccessMessage);
+    }
+  }, [initialSuccessMessage]);
+
+  useEffect(() => {
+    if (urlErrorLockRef.current || resetCompletedLockRef.current) return;
+    if (forgotPasswordNavLockRef.current) {
+      forgotPasswordNavLockRef.current = false;
+      return;
+    }
     setMode(initialMode);
     setErrorMessage(null);
   }, [initialMode]);
 
-  // Check URL search & hash parameters on mount for verification tokens, recovery tokens, or errors
+  // Check URL search, hash, and initial pre-GoTrue callback snapshot on mount
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const extractParam = (name: string): string | null => {
-      const searchParams = new URLSearchParams(window.location.search);
-      const val = searchParams.get(name);
-      if (val) return val;
+    const liveSnapshot = extractInitialAuthCallbackSnapshot(
+      window.location.search || '',
+      window.location.hash || ''
+    );
+    const bootSnapshot = consumeInitialAuthCallbackError();
 
-      const hash = window.location.hash || '';
-      const qIdx = hash.indexOf('?');
-      if (qIdx !== -1) {
-        const hashParams = new URLSearchParams(hash.substring(qIdx));
-        const hashVal = hashParams.get(name);
-        if (hashVal) return hashVal;
-      }
-      const cleanHash = hash.replace(/^#/, '');
-      if (cleanHash.includes('=')) {
-        const directParams = new URLSearchParams(cleanHash);
-        return directParams.get(name);
-      }
-      return null;
-    };
-
-    const errorCode = extractParam('error_code');
-    const errorDescription = extractParam('error_description') || extractParam('error');
-    const tokenHash = extractParam('token_hash');
-    const type = extractParam('type');
+    const errorCode = liveSnapshot.errorCode || bootSnapshot?.errorCode;
+    const errorDescription = liveSnapshot.errorDescription || bootSnapshot?.errorDescription;
+    const tokenHash = liveSnapshot.tokenHash || bootSnapshot?.tokenHash;
+    const type = liveSnapshot.type || bootSnapshot?.type;
+    const hasRecoveryRoute = liveSnapshot.hasRecoveryRoute || Boolean(bootSnapshot?.hasRecoveryRoute);
 
     if (errorCode || errorDescription) {
-      if (errorCode === 'otp_expired' || (errorDescription && errorDescription.toLowerCase().includes('expired'))) {
-        setErrorMessage('The verification or recovery link is invalid or has expired. Please request a new link.');
-        setMode('signin');
+      urlErrorLockRef.current = true;
+      cancelPasswordRecovery().catch(() => {});
+      if (
+        errorCode === 'otp_expired' ||
+        (errorDescription && errorDescription.toLowerCase().includes('expired'))
+      ) {
+        setErrorMessage(
+          'The verification or recovery link is invalid or has expired. Please request a new link.'
+        );
       } else {
-        setErrorMessage(decodeURIComponent(errorDescription || errorCode || 'Verification failed.'));
-        setMode('signin');
+        let decodedDesc = errorDescription || errorCode || 'Verification failed.';
+        try {
+          decodedDesc = decodeURIComponent(decodedDesc.replace(/\+/g, ' '));
+        } catch {}
+        setErrorMessage(decodedDesc);
       }
+      setMode('signin');
+      try {
+        window.history.replaceState({ route: 'login' }, '', window.location.pathname + '#login');
+      } catch {}
       return;
     }
 
-    if (type === 'recovery' || window.location.hash.includes('reset-password')) {
+    // Recovery flow via token_hash (must run BEFORE general type=recovery return)
+    if (tokenHash && type === 'recovery') {
+      setIsVerifyingRecovery(true);
+      setRecoverySessionStatus('checking');
+      setMode('reset_password');
+      verifyRecoveryOtp(tokenHash).then((res) => {
+        setIsVerifyingRecovery(false);
+        if (res.success) {
+          setRecoverySessionStatus('valid');
+          try {
+            window.history.replaceState(
+              { route: 'login' },
+              '',
+              window.location.pathname + '#reset-password'
+            );
+          } catch {}
+        } else {
+          setRecoverySessionStatus('invalid');
+          setErrorMessage(
+            res.error || 'The password recovery link is invalid or has expired. Please request a new link.'
+          );
+        }
+      });
+      return;
+    }
+
+    if (type === 'recovery' || hasRecoveryRoute) {
       setMode('reset_password');
       return;
     }
@@ -170,19 +260,91 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         window.history.replaceState(null, '', window.location.pathname + '#login');
       } catch {}
     }
-  }, [verifyEmailOtp]);
+  }, [verifyEmailOtp, verifyRecoveryOtp, cancelPasswordRecovery]);
 
-  // React to AuthContext recovery signal
+  // React to AuthContext recovery signal (never override an explicit URL error banner)
   useEffect(() => {
-    if (isPasswordRecovery) {
+    if (isPasswordRecovery && !urlErrorLockRef.current) {
       setMode('reset_password');
       setErrorMessage(null);
     }
   }, [isPasswordRecovery]);
 
+  // Verify live Supabase recovery session readiness when rendering Reset Password form
+  useEffect(() => {
+    if (mode !== 'reset_password' || resetSuccessStatus) {
+      return;
+    }
+    if (!isLive) {
+      setRecoverySessionStatus('valid');
+      return;
+    }
+    if (!isAuthReady || isVerifyingRecovery) {
+      setRecoverySessionStatus('checking');
+      return;
+    }
+
+    let cancelled = false;
+    setRecoverySessionStatus('checking');
+    if (!supabase) {
+      setRecoverySessionStatus('invalid');
+      return;
+    }
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const session = data?.session;
+        const notExpired =
+          typeof session?.expires_at !== 'number' ||
+          session.expires_at * 1000 > Date.now();
+        if (
+          session?.access_token &&
+          (isRecoverySession(session) ||
+            isVerifiedRecoverySession(session, { confirmedRecoveryContext: isPasswordRecovery })) &&
+          notExpired
+        ) {
+          setRecoverySessionStatus('valid');
+        } else {
+          setRecoverySessionStatus('invalid');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRecoverySessionStatus('invalid');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, isLive, isAuthReady, isVerifyingRecovery, isPasswordRecovery, resetSuccessStatus]);
+
+  // Auto-redirect cleanly to Sign In after successful password reset
+  useEffect(() => {
+    if (mode !== 'reset_password' || !resetSuccessStatus) return;
+    const statusAtCompletion = resetSuccessStatus;
+    const timer = setTimeout(() => {
+      resetCompletedLockRef.current = false;
+      setResetSuccessStatus(null);
+      setMode('signin');
+      setErrorMessage(null);
+      setSignInSuccessMessage(
+        statusAtCompletion === 'approved'
+          ? 'Your password has been updated. Please sign in with your new credentials.'
+          : `Your password has been updated. Sign in remains subject to administrative approval (current status: ${statusAtCompletion}).`
+      );
+    }, 2500);
+
+    return () => clearTimeout(timer);
+  }, [mode, resetSuccessStatus]);
+
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setSignInSuccessMessage(null);
+    onClearInitialSuccessMessage?.();
     setIsLoading(true);
 
     try {
@@ -243,15 +405,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setSignInSuccessMessage(null);
 
-    if (!recoveryEmail.trim() || !recoveryEmail.includes('@')) {
+    const cleanRecoveryEmail = recoveryEmail.trim();
+    if (!cleanRecoveryEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecoveryEmail)) {
       setErrorMessage('Please provide a valid enterprise email address.');
       return;
     }
 
     setIsLoading(true);
     try {
-      const res = await requestPasswordReset(recoveryEmail);
+      const res = await requestPasswordReset(cleanRecoveryEmail);
       if (res.success) {
         setRecoveryConfirmation(
           'If an account matches that email address, password recovery instructions have been dispatched. Please check your inbox and spam folder.'
@@ -268,7 +432,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    const resetPasswordValidation = validatePasswordStrength(newPassword);
+    if (recoverySessionStatus !== 'valid') {
+      setErrorMessage(
+        'Password reset session is invalid or has expired. Please request a new recovery link.'
+      );
+      return;
+    }
+
+    const resetPasswordValidation = validateResetPasswordInput({
+      newPassword,
+      confirmNewPassword,
+    });
     if (!resetPasswordValidation.valid) {
       setErrorMessage(
         resetPasswordValidation.error || 'Password does not meet KRYPTRION security requirements.'
@@ -276,18 +450,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    if (newPassword !== confirmNewPassword) {
-      setErrorMessage('Passwords do not match. Please re-enter your confirmation password.');
-      return;
-    }
-
     setIsLoading(true);
     try {
-      const res = await updatePassword(newPassword);
+      const res = await updatePassword(newPassword, confirmNewPassword);
       if (res.success) {
+        resetCompletedLockRef.current = true;
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setShowNewPassword(false);
+        setShowConfirmNewPassword(false);
+        setMode('reset_password');
         setResetSuccessStatus(res.accountStatus || 'pending');
-        if (typeof window !== 'undefined' && window.location.hash) {
-          window.history.replaceState(null, '', window.location.pathname);
+        if (typeof window !== 'undefined') {
+          try {
+            sessionStorage.setItem('cyberops_soc_public_route', 'login');
+          } catch {}
+          window.history.replaceState({ route: 'login' }, '', window.location.pathname + '#login');
         }
       } else {
         setErrorMessage(res.error || 'Password update failed. The recovery session may have expired.');
@@ -382,9 +560,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           )}
 
+          {/* Sign-In Success Banner (e.g. post-password reset redirect) */}
+          {signInSuccessMessage && mode === 'signin' && (
+            <div
+              role="status"
+              className="p-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>{signInSuccessMessage}</span>
+            </div>
+          )}
+
           {/* Error Message Display */}
           {errorMessage && (
-            <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <div
+              role="alert"
+              className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
@@ -455,6 +647,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     setMode('forgot_password');
                     setErrorMessage(null);
                     setRecoveryConfirmation(null);
+                    setSignInSuccessMessage(null);
+                    onClearInitialSuccessMessage?.();
+                    onNavigate?.('forgot-password');
                   }}
                   className="text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 font-medium hover:underline cursor-pointer transition text-xs shrink-0"
                 >
@@ -618,7 +813,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <input
                     type={showRegPassword ? 'text' : 'password'}
                     value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
+                    onChange={(e) => {
+                      setRegPassword(e.target.value);
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
+                    autoComplete="new-password"
                     className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 pr-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
                     required
                   />
@@ -635,6 +835,29 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                   Requires at least {MIN_PASSWORD_LENGTH} characters, uppercase, lowercase, number, special character, and no leading/trailing spaces.
                 </p>
+                {regPassword.length > 0 && (
+                  <ul className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px]">
+                    {regPasswordStrength.requirements.map((req) => (
+                      <li
+                        key={req.id}
+                        className={`flex items-center gap-1 ${
+                          req.met
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`w-3 h-3 shrink-0 ${
+                            req.met
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-300 dark:text-slate-600'
+                          }`}
+                        />
+                        <span>{req.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               <div>
@@ -643,14 +866,55 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 </label>
                 <div className="relative">
                   <input
-                    type={showRegPassword ? 'text' : 'password'}
+                    type={showRegConfirmPassword ? 'text' : 'password'}
                     value={regConfirmPassword}
-                    onChange={(e) => setRegConfirmPassword(e.target.value)}
-                    className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
+                    onChange={(e) => {
+                      setRegConfirmPassword(e.target.value);
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    placeholder="Re-enter password"
+                    autoComplete="new-password"
+                    aria-invalid={regPasswordsMismatch}
+                    className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 pr-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
                     required
                   />
                   <Lock className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <button
+                    type="button"
+                    onClick={() => setShowRegConfirmPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    aria-label={
+                      showRegConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                    }
+                  >
+                    {showRegConfirmPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
                 </div>
+                {regConfirmPassword.length > 0 && (
+                  <p
+                    className={`text-[11px] flex items-center gap-1 mt-1 ${
+                      regPasswordsMatch
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {regPasswordsMatch ? (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Passwords match</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                        <span>Passwords do not match</span>
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
 
               <button
@@ -705,6 +969,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                         setMode('signin');
                         setRecoveryConfirmation(null);
                         setErrorMessage(null);
+                        onNavigate?.('login');
                       }}
                       className="w-full py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer"
                     >
@@ -745,6 +1010,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       onClick={() => {
                         setMode('signin');
                         setErrorMessage(null);
+                        onNavigate?.('login');
                       }}
                       className="text-xs text-purple-700 dark:text-purple-400 hover:underline font-medium cursor-pointer"
                     >
@@ -778,7 +1044,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
                   {resetSuccessStatus === 'approved' ? (
                     <p className="text-slate-600 dark:text-slate-300 text-xs leading-relaxed">
-                      Your access credentials have been securely updated. You may now authenticate into your authorized operational session.
+                      Your access credentials have been securely updated. Redirecting to the Sign In screen...
                     </p>
                   ) : (
                     <div className="p-2.5 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-900 dark:text-amber-200 text-[11px] space-y-1">
@@ -792,14 +1058,68 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      const completedStatus = resetSuccessStatus;
+                      resetCompletedLockRef.current = false;
                       setResetSuccessStatus(null);
                       setMode('signin');
                       setErrorMessage(null);
+                      setSignInSuccessMessage(
+                        completedStatus === 'approved'
+                          ? 'Your password has been updated. Please sign in with your new credentials.'
+                          : `Your password has been updated. Sign in remains subject to administrative approval (current status: ${completedStatus}).`
+                      );
                     }}
                     className="w-full py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-purple-600 via-purple-700 to-indigo-600 text-white shadow-sm hover:shadow transition cursor-pointer"
                   >
                     Proceed to Sign In Screen
                   </button>
+                </div>
+              ) : recoverySessionStatus === 'checking' ? (
+                <div className="p-4 bg-slate-50 dark:bg-slate-950/80 rounded-xl border border-purple-200 dark:border-purple-800/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+                  <div className="w-3 h-3 rounded-full bg-purple-600 dark:bg-cyan-400 animate-ping shrink-0" />
+                  <span>Verifying password recovery session...</span>
+                </div>
+              ) : recoverySessionStatus === 'invalid' ? (
+                <div className="p-4 bg-rose-50/90 dark:bg-rose-950/50 rounded-xl border border-rose-200 dark:border-rose-800 space-y-3 text-xs">
+                  <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300 font-semibold">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    Recovery Link Invalid or Expired
+                  </div>
+                  <p className="text-rose-700 dark:text-rose-300/90 text-xs leading-relaxed">
+                    Your password recovery session is missing, invalid, or has expired. Please request a fresh password recovery email to continue.
+                  </p>
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        forgotPasswordNavLockRef.current = initialMode === 'reset_password';
+                        cancelPasswordRecovery().catch(() => {});
+                        setErrorMessage(null);
+                        setRecoveryConfirmation(null);
+                        setMode('forgot_password');
+                        if (typeof window !== 'undefined') {
+                          window.history.replaceState({ route: 'login' }, '', window.location.pathname + '#login');
+                        }
+                      }}
+                      className="w-full py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-purple-600 via-purple-700 to-indigo-600 text-white shadow-sm hover:shadow transition cursor-pointer"
+                    >
+                      Request New Recovery Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelPasswordRecovery().catch(() => {});
+                        setErrorMessage(null);
+                        setMode('signin');
+                        if (typeof window !== 'undefined') {
+                          window.history.replaceState({ route: 'login' }, '', window.location.pathname + '#login');
+                        }
+                      }}
+                      className="w-full py-2 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
+                    >
+                      Return to Sign In
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -811,8 +1131,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       <input
                         type={showNewPassword ? 'text' : 'password'}
                         value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="••••••••••••"
+                        onChange={(e) => {
+                          setNewPassword(e.target.value);
+                          if (errorMessage) setErrorMessage(null);
+                        }}
+                        placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
+                        autoComplete="new-password"
                         className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 pr-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
                         required
                       />
@@ -826,6 +1150,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                         {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
+
+                    <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px]">
+                      {resetPasswordStrength.requirements.map((req) => (
+                        <li
+                          key={req.id}
+                          className={`flex items-center gap-1 ${
+                            req.met
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <CheckCircle2
+                            className={`w-3 h-3 shrink-0 ${
+                              req.met
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-300 dark:text-slate-600'
+                            }`}
+                          />
+                          <span>{req.label}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
 
                   <div>
@@ -834,15 +1180,57 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     </label>
                     <div className="relative">
                       <input
-                        type={showNewPassword ? 'text' : 'password'}
+                        type={showConfirmNewPassword ? 'text' : 'password'}
                         value={confirmNewPassword}
-                        onChange={(e) => setConfirmNewPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
+                        onChange={(e) => {
+                          setConfirmNewPassword(e.target.value);
+                          if (errorMessage) setErrorMessage(null);
+                        }}
+                        placeholder="Re-enter new password"
+                        autoComplete="new-password"
+                        aria-invalid={resetPasswordsMismatch}
+                        className="w-full bg-[#F8FAFD] dark:bg-[#060814] border border-slate-300 dark:border-purple-900/40 rounded-lg px-3 py-2 pl-9 pr-9 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 dark:focus:ring-cyan-500 focus:outline-hidden"
                         required
                       />
                       <Lock className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label={
+                          showConfirmNewPassword
+                            ? 'Hide confirm new password'
+                            : 'Show confirm new password'
+                        }
+                      >
+                        {showConfirmNewPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
                     </div>
+                    {confirmNewPassword.length > 0 && (
+                      <p
+                        className={`text-[11px] flex items-center gap-1 mt-1 ${
+                          resetPasswordsMatch
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {resetPasswordsMatch ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Passwords match</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertCircle className="w-3 h-3 shrink-0" />
+                            <span>Passwords do not match</span>
+                          </>
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   <button
@@ -857,8 +1245,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        cancelPasswordRecovery().catch(() => {});
+                        setNewPassword('');
+                        setConfirmNewPassword('');
+                        setShowNewPassword(false);
                         setMode('signin');
                         setErrorMessage(null);
+                        if (typeof window !== 'undefined') {
+                          window.history.replaceState({ route: 'login' }, '', window.location.pathname + '#login');
+                        }
                       }}
                       className="text-xs text-purple-700 dark:text-purple-400 hover:underline font-medium cursor-pointer"
                     >

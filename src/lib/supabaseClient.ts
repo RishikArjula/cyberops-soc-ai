@@ -50,14 +50,122 @@ export function resolveSupabaseKey(
   return undefined;
 }
 
-const supabaseKey = resolveSupabaseKey(effectiveAnonKey, effectivePublishableKey);
+/**
+ * Extracts the Supabase Cloud project reference from a standard *.supabase.{co,in,red} URL.
+ * Returns null for non-cloud/local URLs so local or custom test endpoints remain supported.
+ */
+export function extractSupabaseProjectRefFromUrl(url?: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const cleanUrl = url.trim();
+  if (!cleanUrl) return null;
+  try {
+    const parsed = new URL(cleanUrl);
+    const match = parsed.hostname.toLowerCase().match(/^([a-z0-9-]+)\.supabase\.(?:co|in|red)$/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64UrlToUtf8(segment: string): string | null {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+    if (typeof atob === 'function') {
+      return atob(padded);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(padded, 'base64').toString('utf8');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts the embedded `ref` claim from a 3-segment Supabase legacy JWT if present.
+ * Returns null for opaque `sb_publishable_...` keys or non-JWT test tokens.
+ */
+export function extractJwtProjectRef(key?: string): string | null {
+  if (!key || typeof key !== 'string') return null;
+  const cleanKey = key.trim();
+  if (!cleanKey || cleanKey.startsWith('sb_publishable_') || cleanKey.startsWith('sb_secret_')) {
+    return null;
+  }
+  const parts = cleanKey.split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    return null;
+  }
+  const decoded = decodeBase64UrlToUtf8(parts[1]);
+  if (!decoded) return null;
+  try {
+    const payload = JSON.parse(decoded) as Record<string, unknown>;
+    if (typeof payload?.ref === 'string' && payload.ref.trim()) {
+      return payload.ref.trim().toLowerCase();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies that a key does not explicitly belong to a different Supabase project ref than `url`.
+ */
+export function isSupabaseKeyCompatibleWithUrl(url?: string, key?: string): boolean {
+  if (!key || !key.trim()) return false;
+  const urlRef = extractSupabaseProjectRefFromUrl(url);
+  if (!urlRef) return true;
+  const keyRef = extractJwtProjectRef(key);
+  if (!keyRef) return true;
+  return keyRef === urlRef;
+}
+
+/**
+ * Resolves the public Supabase key against a target Supabase URL:
+ * - Preserves VITE_SUPABASE_ANON_KEY > VITE_SUPABASE_PUBLISHABLE_KEY precedence when both belong to the target project.
+ * - Rejects a cross-project JWT anon key (e.g., stale Staging JWT) so it cannot silently shadow a matching publishable key.
+ * - Returns undefined if neither key is present or compatible with the URL.
+ */
+export function resolveSupabaseKeyForUrl(
+  url?: string,
+  anonKey?: string,
+  publishableKey?: string
+): string | undefined {
+  const cleanAnon = anonKey?.trim() || undefined;
+  const cleanPublishable = publishableKey?.trim() || undefined;
+
+  if (cleanAnon) {
+    if (isSupabaseKeyCompatibleWithUrl(url, cleanAnon)) {
+      return cleanAnon;
+    }
+    console.warn(
+      '[CyberOps SOC Security Warning] Ignoring anon key whose JWT project ref does not match the configured Supabase URL.'
+    );
+  }
+
+  if (cleanPublishable) {
+    if (isSupabaseKeyCompatibleWithUrl(url, cleanPublishable)) {
+      return cleanPublishable;
+    }
+    console.warn(
+      '[CyberOps SOC Security Warning] Ignoring publishable key whose project ref does not match the configured Supabase URL.'
+    );
+  }
+
+  return undefined;
+}
+
+const supabaseKey = resolveSupabaseKeyForUrl(supabaseUrl, effectiveAnonKey, effectivePublishableKey);
 
 const isDev = Boolean(rawEnv?.DEV ?? (nodeEnv?.NODE_ENV !== 'production'));
 const isProd = Boolean(rawEnv?.PROD ?? (nodeEnv?.NODE_ENV === 'production'));
 
 /**
  * Checks whether valid, non-placeholder Supabase configuration is present.
- * Accepts both legacy anon JWT keys and modern Supabase publishable keys (sb_publishable_...).
+ * Accepts both legacy anon JWT keys and modern Supabase publishable keys (sb_publishable_...),
+ * while rejecting cross-project JWT keys whose `ref` claim mismatches the configured URL.
  */
 export function isSupabaseConfigured(
   ...args: [string | undefined, string | undefined] | [string | undefined] | []
@@ -84,10 +192,14 @@ export function isSupabaseConfigured(
 
   try {
     const parsed = new URL(cleanUrl);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
   } catch {
     return false;
   }
+
+  return isSupabaseKeyCompatibleWithUrl(cleanUrl, cleanKey);
 }
 
 export type SupabaseRuntimeMode = 'live_supabase' | 'development_demo' | 'production_fail_closed';
@@ -118,9 +230,9 @@ export function getSupabaseConfigurationStatus(overrides?: SupabaseEnvOverrides)
   if (overrides && 'key' in overrides) {
     targetKey = overrides.key;
   } else if (overrides && ('anonKey' in overrides || 'publishableKey' in overrides)) {
-    targetKey = resolveSupabaseKey(overrides.anonKey, overrides.publishableKey);
+    targetKey = resolveSupabaseKeyForUrl(targetUrl, overrides.anonKey, overrides.publishableKey);
   } else {
-    targetKey = supabaseKey;
+    targetKey = resolveSupabaseKeyForUrl(targetUrl, effectiveAnonKey, effectivePublishableKey);
   }
 
   const targetIsProd = overrides && 'isProd' in overrides ? Boolean(overrides.isProd) : isProd;
@@ -337,6 +449,143 @@ export const scopedAuthStorageAdapter = {
   },
 };
 
+export interface InitialAuthCallbackSnapshot {
+  hasAuthError: boolean;
+  errorCode?: string;
+  errorDescription?: string;
+  tokenHash?: string;
+  type?: string;
+  code?: string;
+  hasRecoveryRoute: boolean;
+  hasRecoveryType: boolean;
+  hasAccessToken: boolean;
+}
+
+/**
+ * Parses URL search and hash fragments, including edge-case double-hash or hash-query redirects
+ * such as `/#reset-password#access_token=...&type=recovery` or `/#reset-password?token_hash=...`.
+ * Never returns or logs raw access_token / refresh_token values.
+ */
+export function extractInitialAuthCallbackSnapshot(
+  searchStr: string,
+  hashStr: string,
+  pathnameStr: string = ''
+): InitialAuthCallbackSnapshot {
+  const safeSearch = typeof searchStr === 'string' ? searchStr : '';
+  const safeHash = typeof hashStr === 'string' ? hashStr : '';
+  const safePathname = typeof pathnameStr === 'string' ? pathnameStr.trim().toLowerCase() : '';
+
+  const readMergedParams = (): URLSearchParams => {
+    const merged = new URLSearchParams();
+    const cleanSearch = safeSearch.startsWith('?') ? safeSearch.slice(1) : safeSearch;
+    if (cleanSearch) {
+      new URLSearchParams(cleanSearch).forEach((v, k) => merged.set(k, v));
+    }
+
+    const rawHashBody = safeHash.replace(/^#/, '');
+    if (rawHashBody) {
+      // Handle double-hash e.g. "#reset-password#access_token=...&type=recovery"
+      const nestedHashIdx = rawHashBody.indexOf('#');
+      if (nestedHashIdx !== -1) {
+        const inner = rawHashBody.slice(nestedHashIdx + 1);
+        new URLSearchParams(inner).forEach((v, k) => merged.set(k, v));
+      } else {
+        const qIdx = rawHashBody.indexOf('?');
+        if (qIdx !== -1) {
+          new URLSearchParams(rawHashBody.slice(qIdx + 1)).forEach((v, k) => merged.set(k, v));
+        } else if (rawHashBody.includes('=')) {
+          new URLSearchParams(rawHashBody).forEach((v, k) => merged.set(k, v));
+        }
+      }
+    }
+    return merged;
+  };
+
+  const params = readMergedParams();
+  const errorCode = params.get('error_code') || undefined;
+  const errorDescription = params.get('error_description') || params.get('error') || undefined;
+  const tokenHash = params.get('token_hash') || undefined;
+  const type = params.get('type') || undefined;
+  const code = params.get('code') || undefined;
+  const hasAccessToken = Boolean(params.get('access_token'));
+  const hasAuthError = Boolean(errorCode || errorDescription);
+  const lowerHash = safeHash.toLowerCase();
+  const isResetPathname =
+    safePathname === '/reset-password' || safePathname === '/reset-password/';
+  const hasRecoveryRoute =
+    !hasAuthError &&
+    (isResetPathname ||
+      lowerHash.startsWith('#reset-password') ||
+      lowerHash.startsWith('#/reset-password') ||
+      lowerHash.includes('reset-password'));
+  const hasRecoveryType = !hasAuthError && type === 'recovery';
+
+  return {
+    hasAuthError,
+    errorCode,
+    errorDescription,
+    tokenHash,
+    type,
+    code,
+    hasRecoveryRoute,
+    hasRecoveryType,
+    hasAccessToken,
+  };
+}
+
+let initialAuthCallbackSnapshot: InitialAuthCallbackSnapshot | null = null;
+let initialAuthCallbackSnapshotConsumed = false;
+
+if (typeof window !== 'undefined') {
+  try {
+    const rawSearch = window.location.search || '';
+    const rawHash = window.location.hash || '';
+    const rawPathname = window.location.pathname || '';
+    initialAuthCallbackSnapshot = extractInitialAuthCallbackSnapshot(
+      rawSearch,
+      rawHash,
+      rawPathname
+    );
+
+    // Normalize prefixed recovery callback hashes (e.g. "/#reset-password#access_token=...&type=recovery",
+    // "/#reset-password?access_token=...", or "/#reset-password&access_token=...") before GoTrueClient
+    // initializes so detectSessionInUrl parses access_token and type cleanly. Never strip "#reset-password"
+    // when an auth error is present so ResetPasswordPage still receives and renders the error state.
+    const prefixedRecoveryHashMatch = rawHash.match(/^#\/?reset-password[#&?](.+)$/i);
+    const hasCallbackTokensInSuffix = Boolean(
+      prefixedRecoveryHashMatch?.[1] &&
+        /(?:^|&)(?:access_token|refresh_token|type|token_hash|code)=/i.test(
+          prefixedRecoveryHashMatch[1]
+        )
+    );
+    if (
+      !initialAuthCallbackSnapshot?.hasAuthError &&
+      prefixedRecoveryHashMatch &&
+      prefixedRecoveryHashMatch[1] &&
+      hasCallbackTokensInSuffix &&
+      window.history?.replaceState
+    ) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${rawPathname}${rawSearch}#${prefixedRecoveryHashMatch[1]}`
+      );
+    }
+  } catch {
+    initialAuthCallbackSnapshot = null;
+  }
+}
+
+export function getInitialAuthCallbackSnapshot(): InitialAuthCallbackSnapshot | null {
+  return initialAuthCallbackSnapshot;
+}
+
+export function consumeInitialAuthCallbackError(): InitialAuthCallbackSnapshot | null {
+  if (initialAuthCallbackSnapshotConsumed) return null;
+  initialAuthCallbackSnapshotConsumed = true;
+  return initialAuthCallbackSnapshot;
+}
+
 // Client initialization
 let clientInstance: SupabaseClient | null = null;
 
@@ -357,6 +606,84 @@ if (isSupabaseConfigured()) {
   console.error(
     '[CyberOps SOC] CRITICAL: Missing required Supabase configuration in production. Failing closed.'
   );
+}
+
+export interface RequestScopedSupabaseOptions {
+  url?: string;
+  key?: string;
+  anonKey?: string;
+  publishableKey?: string;
+  globalFetch?: typeof fetch;
+}
+
+/**
+ * Creates an isolated, per-request Supabase client bound to a verified caller JWT.
+ *
+ * Security Invariants:
+ * 1. Never uses SUPABASE_SERVICE_ROLE_KEY or sb_secret_* keys.
+ * 2. Never accesses browser localStorage/sessionStorage or the browser clientInstance singleton.
+ * 3. Disables persistSession, autoRefreshToken, and detectSessionInUrl for server-side stateless execution.
+ * 4. Fails closed if the accessToken, Supabase URL, or public publishable/anon key is missing or invalid.
+ */
+export function createRequestScopedSupabaseClient(
+  accessToken: string,
+  options: RequestScopedSupabaseOptions = {}
+): SupabaseClient {
+  const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!cleanToken) {
+    throw new Error('[CyberOps SOC Security Error] Request-scoped Supabase client requires a non-empty caller JWT.');
+  }
+
+  let targetUrl = options.url?.trim();
+  if (!targetUrl) {
+    const nodePrimary = nodeEnv?.SUPABASE_URL?.trim();
+    const nodeFallback = (rawEnv?.VITE_SUPABASE_URL as string | undefined)?.trim() || nodeEnv?.VITE_SUPABASE_URL?.trim();
+    if (nodePrimary && nodeFallback) {
+      const normPrimary = nodePrimary.replace(/\/+$/, '');
+      const normFallback = nodeFallback.replace(/\/+$/, '');
+      if (normPrimary !== normFallback) {
+        throw new Error('[CyberOps SOC Security Error] Conflicting SUPABASE_URL and VITE_SUPABASE_URL configuration.');
+      }
+      targetUrl = normPrimary;
+    } else {
+      targetUrl = nodePrimary || nodeFallback;
+    }
+  }
+
+  const targetKey = options.key?.trim()
+    || resolveSupabaseKeyForUrl(
+      targetUrl,
+      options.anonKey ?? effectiveAnonKey,
+      options.publishableKey ?? effectivePublishableKey
+    );
+
+  const envServiceRoleKey = nodeEnv?.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (
+    targetKey &&
+    (targetKey.startsWith('sb_secret_') || (envServiceRoleKey && targetKey === envServiceRoleKey))
+  ) {
+    throw new Error('[CyberOps SOC Security Error] Service role keys are strictly forbidden in request-scoped clients.');
+  }
+
+  if (!isSupabaseConfigured(targetUrl, targetKey)) {
+    throw new Error(
+      '[CyberOps SOC Security Error] Request-scoped Supabase client requires valid Supabase URL and public client key (VITE_SUPABASE_ANON_KEY or VITE_SUPABASE_PUBLISHABLE_KEY).'
+    );
+  }
+
+  return createClient(targetUrl!, targetKey!, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+      },
+      ...(options.globalFetch ? { fetch: options.globalFetch } : {}),
+    },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 }
 
 /**

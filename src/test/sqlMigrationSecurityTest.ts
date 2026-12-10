@@ -684,6 +684,82 @@ function runSqlMigrationSecurityTests() {
     'bootstrap_initial_super_admin verifies exact referenced audit row, category, action_type, system actor_role, and case-normalized target'
   );
 
+  // --- Group 6: Forward-Only incident_tasks UPDATE RLS Hardening ---
+  console.log('-- Group 6: Forward-Only incident_tasks UPDATE RLS Hardening --');
+
+  const taskRlsMigrationPath = path.resolve(
+    rootDir,
+    'supabase/migrations/20261117000000_restrict_incident_tasks_update_policy.sql'
+  );
+  assert(
+    fs.existsSync(taskRlsMigrationPath),
+    'Forward-only migration 20261117000000_restrict_incident_tasks_update_policy.sql exists'
+  );
+
+  const taskRlsSql = fs.readFileSync(taskRlsMigrationPath, 'utf8');
+  const cleanTaskRlsSql = stripComments(taskRlsSql);
+  const canonTaskRlsSql = canonicalizePredicate(taskRlsSql);
+
+  assert(
+    taskRlsSql.includes('DROP POLICY IF EXISTS "tasks_update_policy" ON public.incident_tasks;') &&
+      taskRlsSql.includes('CREATE POLICY "tasks_update_policy" ON public.incident_tasks'),
+    'Forward-only migration drops and recreates tasks_update_policy on public.incident_tasks'
+  );
+
+  const taskUpdateDropIdx = cleanTaskRlsSql.indexOf(
+    'DROP POLICY IF EXISTS "tasks_update_policy" ON public.incident_tasks;'
+  );
+  const taskUpdateCreateIdx = cleanTaskRlsSql.indexOf(
+    'CREATE POLICY "tasks_update_policy" ON public.incident_tasks'
+  );
+  assert(
+    taskUpdateDropIdx !== -1 &&
+      taskUpdateCreateIdx !== -1 &&
+      taskUpdateDropIdx < taskUpdateCreateIdx &&
+      cleanTaskRlsSql
+        .slice(
+          taskUpdateDropIdx + 'DROP POLICY IF EXISTS "tasks_update_policy" ON public.incident_tasks;'.length,
+          taskUpdateCreateIdx
+        )
+        .trim() === '',
+    'DROP POLICY IF EXISTS "tasks_update_policy" immediately precedes CREATE POLICY without intervening SQL'
+  );
+
+  const expectedHardenedTaskPredicate = canonicalizePredicate(
+    "(public.get_user_status() = 'approved' AND (public.get_user_role() = 'soc_analyst' OR (public.get_user_role() = 'it_operations' AND assigned_role = 'it_operations')))"
+  );
+  const hardenedUpdateBlock = canonicalizePredicate(extractPolicyBlock(taskRlsSql, 'tasks_update_policy'));
+  assert(
+    hardenedUpdateBlock.includes(canonicalizePredicate('FOR UPDATE TO authenticated')),
+    'Hardened tasks_update_policy applies FOR UPDATE TO authenticated'
+  );
+  assert(
+    hardenedUpdateBlock.includes('USING' + expectedHardenedTaskPredicate) &&
+      hardenedUpdateBlock.includes('WITH CHECK' + expectedHardenedTaskPredicate),
+    'Hardened tasks_update_policy permits UPDATE strictly for approved soc_analyst or assigned it_operations in both USING and WITH CHECK'
+  );
+  assert(
+    !hardenedUpdateBlock.includes('security_engineer') && !hardenedUpdateBlock.includes('super_admin'),
+    'Hardened tasks_update_policy strictly excludes security_engineer and super_admin from both USING and WITH CHECK'
+  );
+  assert(
+    !cleanTaskRlsSql.includes('tasks_select_policy') &&
+      !cleanTaskRlsSql.includes('tasks_insert_policy') &&
+      !cleanTaskRlsSql.includes('CREATE TRIGGER') &&
+      !cleanTaskRlsSql.includes('GRANT ') &&
+      !cleanTaskRlsSql.includes('REVOKE '),
+    'Forward-only migration preserves tasks_select_policy, tasks_insert_policy, triggers, and grants unchanged'
+  );
+  assert(
+    !dropTableRegex.test(cleanTaskRlsSql) &&
+      !/\b(TRUNCATE|DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+public\.)\b/i.test(cleanTaskRlsSql),
+    'Forward-only migration contains zero destructive DDL or data mutations'
+  );
+  assert(
+    canonTaskRlsSql.includes('BEGIN;') && canonTaskRlsSql.includes('COMMIT;'),
+    'Forward-only migration wraps policy replacement in an explicit BEGIN/COMMIT transaction'
+  );
+
   console.log(`\n=== COMPLETED: ${passed} of ${passed + failed} SQL MIGRATION SECURITY TESTS PASSED ===\n`);
 
   if (failed > 0) {

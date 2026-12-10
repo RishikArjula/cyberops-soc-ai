@@ -14,7 +14,12 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
-import { isSupabaseConfigured, resolveSupabaseKey } from '../../lib/supabaseClient';
+import {
+  isSupabaseConfigured,
+  isSupabaseKeyCompatibleWithUrl,
+  resolveSupabaseKey,
+  resolveSupabaseKeyForUrl,
+} from '../../lib/supabaseClient';
 import { validatePasswordStrength } from '../../types/auth';
 import {
   AccountActivityCategory,
@@ -27,6 +32,7 @@ export interface VerifiedJwtClaims {
   sub?: string;
   sessionId?: string;
   amrMethods: string[];
+  amrTimestamps?: Record<string, number>;
   iat?: number;
 }
 
@@ -35,6 +41,7 @@ export interface VerifiedTokenIdentity {
   email: string;
   accountStatus: string;
   role: string | null;
+  recoverySentAt?: string | null;
   claims: VerifiedJwtClaims;
 }
 
@@ -112,6 +119,7 @@ export function extractVerifiedJwtClaims(token: string): VerifiedJwtClaims {
         : undefined;
 
     const amrMethods: string[] = [];
+    const amrTimestamps: Record<string, number> = {};
     if (Array.isArray(payload.amr)) {
       for (const item of payload.amr) {
         if (typeof item === 'string' && item.trim()) {
@@ -121,15 +129,94 @@ export function extractVerifiedJwtClaims(token: string): VerifiedJwtClaims {
           typeof item === 'object' &&
           typeof (item as { method?: unknown }).method === 'string'
         ) {
-          amrMethods.push(String((item as { method: string }).method).trim().toLowerCase());
+          const method = String((item as { method: string }).method).trim().toLowerCase();
+          amrMethods.push(method);
+          const ts = (item as { timestamp?: unknown }).timestamp;
+          if (typeof ts === 'number' && Number.isFinite(ts)) {
+            amrTimestamps[method] = ts;
+          }
         }
       }
     }
 
-    return { sub, sessionId, amrMethods, iat };
+    return {
+      sub,
+      sessionId,
+      amrMethods,
+      ...(Object.keys(amrTimestamps).length > 0 ? { amrTimestamps } : {}),
+      iat,
+    };
   } catch {
     return { amrMethods: [] };
   }
+}
+
+const RECOVERY_MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RECOVERY_CLOCK_SKEW_MS = 60 * 1000;
+const NON_RECOVERY_AMR_METHODS = new Set([
+  'password',
+  'magiclink',
+  'oauth',
+  'anonymous',
+  'sso/saml',
+  'web3',
+]);
+
+/**
+ * Validates whether a cryptographically verified Supabase Auth identity represents
+ * a genuine password recovery session.
+ *
+ * Supabase GoTrue's verify handler issues recovery sessions with `amr: [{ method: "otp", timestamp }]`
+ * alongside `user.recovery_sent_at` (while custom/mocked or future GoTrue builds may emit
+ * `amr: [{ method: "recovery" }]`). Normal password logins, magiclink logins, OAuth logins,
+ * empty-AMR tokens, and unrelated OTP logins without a fresh matching `recovery_sent_at`
+ * are strictly rejected.
+ */
+export function hasVerifiedRecoveryProvenance(
+  identity: Pick<VerifiedTokenIdentity, 'claims' | 'recoverySentAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  const methods = identity.claims.amrMethods || [];
+  if (methods.includes('recovery')) {
+    return true;
+  }
+
+  if (!methods.includes('otp')) {
+    return false;
+  }
+
+  if (methods.some((method) => NON_RECOVERY_AMR_METHODS.has(method))) {
+    return false;
+  }
+
+  if (typeof identity.recoverySentAt !== 'string' || !identity.recoverySentAt.trim()) {
+    return false;
+  }
+
+  const recoverySentMs = Date.parse(identity.recoverySentAt);
+  if (!Number.isFinite(recoverySentMs)) {
+    return false;
+  }
+
+  // Recovery email must have been dispatched recently (within 24h, allowing minor clock skew)
+  if (nowMs - recoverySentMs > RECOVERY_MAX_WINDOW_MS || recoverySentMs > nowMs + 5 * 60 * 1000) {
+    return false;
+  }
+
+  // Ensure the OTP session was actually minted after the recovery email was sent,
+  // blocking pre-existing unrelated OTP sessions even if a recovery email is triggered later.
+  const otpTimestampSec = identity.claims.amrTimestamps?.otp ?? identity.claims.iat;
+  if (typeof otpTimestampSec === 'number' && Number.isFinite(otpTimestampSec)) {
+    const tokenIssuedMs = otpTimestampSec * 1000;
+    if (recoverySentMs > tokenIssuedMs + RECOVERY_CLOCK_SKEW_MS) {
+      return false;
+    }
+    if (tokenIssuedMs - recoverySentMs > RECOVERY_MAX_WINDOW_MS) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function sanitizeServerAuthError(message: string | undefined, fallback: string): string {
@@ -143,7 +230,14 @@ function sanitizeServerAuthError(message: string | undefined, fallback: string):
   if (lower.includes('same password') || lower.includes('different from the old')) {
     return 'New password must differ from your current password.';
   }
-  if (lower.includes('weak') || lower.includes('complexity') || lower.includes('character')) {
+  if (
+    lower.includes('weak') ||
+    lower.includes('complexity') ||
+    lower.includes('character') ||
+    lower.includes('short') ||
+    lower.includes('length') ||
+    lower.includes('at least')
+  ) {
     return 'New password does not meet security complexity requirements.';
   }
   if (lower.includes('jwt') || lower.includes('session') || lower.includes('expired')) {
@@ -262,13 +356,32 @@ export function resolveServerSupabaseEnv(
   clientKey?: string;
 } {
   const urlResolution = resolveServerSupabaseUrl(env);
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
-  const clientKey = resolveSupabaseKey(
-    env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY,
-    env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY
+  const resolvedUrl = urlResolution.ok ? urlResolution.url : undefined;
+
+  const rawServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
+  const serviceRoleKey =
+    rawServiceRoleKey && (!resolvedUrl || isSupabaseKeyCompatibleWithUrl(resolvedUrl, rawServiceRoleKey))
+      ? rawServiceRoleKey
+      : undefined;
+
+  const compatKey = (candidate?: string): string | undefined => {
+    const clean = candidate?.trim();
+    if (!clean) return undefined;
+    if (resolvedUrl && !isSupabaseKeyCompatibleWithUrl(resolvedUrl, clean)) {
+      return undefined;
+    }
+    return clean;
+  };
+
+  const anonKey = compatKey(env.VITE_SUPABASE_ANON_KEY) || compatKey(env.SUPABASE_ANON_KEY);
+  const publishableKey = resolveSupabaseKey(
+    compatKey(env.VITE_SUPABASE_PUBLISHABLE_KEY),
+    compatKey(env.SUPABASE_PUBLISHABLE_KEY)
   );
+  const clientKey = resolveSupabaseKeyForUrl(resolvedUrl, anonKey, publishableKey);
+
   return {
-    supabaseUrl: urlResolution.ok ? urlResolution.url : undefined,
+    supabaseUrl: resolvedUrl,
     urlSource: urlResolution.source,
     urlReason: urlResolution.reason,
     urlError: urlResolution.error,
@@ -386,6 +499,10 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
         email: profile.email || authData.user.email || '',
         accountStatus: profile.account_status || 'pending',
         role: profile.role || null,
+        recoverySentAt:
+          typeof authData.user.recovery_sent_at === 'string'
+            ? authData.user.recovery_sent_at
+            : null,
         claims,
       };
     } catch (err) {
@@ -428,7 +545,11 @@ export function createDefaultAccountActivityDeps(): AccountActivityServiceDeps {
         };
       }
 
-      return { userId: data.user.id };
+      const verifiedUserId = data.user.id;
+      // Cleanly revoke only the temporary server-side verification session so auth.sessions stays clean
+      await ephemeralClient.auth.signOut({ scope: 'local' }).catch(() => {});
+
+      return { userId: verifiedUserId };
     } catch (err) {
       return {
         error: err instanceof Error ? err.message : 'Reauthentication failed.',
@@ -975,7 +1096,7 @@ export class AccountActivityService {
 
   public async executeVerifiedPasswordChange(
     token: string,
-    input: { currentPassword?: unknown; newPassword?: unknown }
+    input: { currentPassword?: unknown; newPassword?: unknown; confirmNewPassword?: unknown }
   ): Promise<ServiceOperationResult> {
     if (!this.deps.isServiceRoleConfigured()) {
       return this.unconfiguredResult('change_password');
@@ -1002,6 +1123,19 @@ export class AccountActivityService {
         status: 400,
         code: 'NEW_PASSWORD_REQUIRED',
         error: 'New password is required.',
+        activityRecorded: false,
+      };
+    }
+
+    if (
+      input.confirmNewPassword !== undefined &&
+      (typeof input.confirmNewPassword !== 'string' || input.confirmNewPassword !== input.newPassword)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'PASSWORD_MISMATCH',
+        error: 'New password and confirmation password do not match.',
         activityRecorded: false,
       };
     }
@@ -1111,7 +1245,7 @@ export class AccountActivityService {
 
   public async executeVerifiedPasswordRecovery(
     token: string,
-    input: { newPassword?: unknown }
+    input: { newPassword?: unknown; confirmNewPassword?: unknown }
   ): Promise<ServiceOperationResult> {
     if (!this.deps.isServiceRoleConfigured()) {
       return this.unconfiguredResult('complete_recovery');
@@ -1143,10 +1277,11 @@ export class AccountActivityService {
       };
     }
 
-    // Strictly require genuine Supabase recovery AMR provenance from the verified recovery JWT.
-    // Normal password sessions, OTP logins, and magiclink logins must never satisfy recovery.
-    const hasRecoveryAmr = identity.claims.amrMethods.some((method) => method === 'recovery');
-    if (!hasRecoveryAmr) {
+    // Strictly require genuine Supabase recovery provenance from the verified recovery JWT.
+    // Supports both explicit `amr: recovery` and real Supabase GoTrue `amr: otp` paired with
+    // a server-verified fresh `user.recovery_sent_at` timestamp, while rejecting password,
+    // magiclink, oauth, empty AMR, and unrelated OTP sessions.
+    if (!hasVerifiedRecoveryProvenance(identity)) {
       return {
         ok: false,
         status: 403,
@@ -1162,6 +1297,19 @@ export class AccountActivityService {
         status: 400,
         code: 'NEW_PASSWORD_REQUIRED',
         error: 'New password is required.',
+        activityRecorded: false,
+      };
+    }
+
+    if (
+      input.confirmNewPassword !== undefined &&
+      (typeof input.confirmNewPassword !== 'string' || input.confirmNewPassword !== input.newPassword)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'PASSWORD_MISMATCH',
+        error: 'Passwords do not match. Please re-enter your confirmation password.',
         activityRecorded: false,
       };
     }

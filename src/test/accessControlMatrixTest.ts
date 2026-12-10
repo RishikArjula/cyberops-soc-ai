@@ -2,8 +2,8 @@
  * Access Control Matrix Audit & Regression Test Suite
  *
  * Verifies:
- * 1. Completeness: All 17 defined system permissions are represented exactly once in ALL_PERMISSIONS.
- * 2. Workspace View Coverage: All 10 views are represented in ALL_WORKSPACE_VIEWS and match ROLE_AUTHORIZED_VIEWS.
+ * 1. Completeness: All 16 defined permissions are represented in ALL_PERMISSIONS.
+ * 2. Workspace View Coverage: All 19 views are represented in ALL_WORKSPACE_VIEWS and match ROLE_AUTHORIZED_VIEWS.
  * 3. Default Landing Symmetry: Default landing views match AuthorizationService.ROLE_DEFAULT_VIEW for all 4 roles.
  * 4. Policy Fidelity: Granted permissions in the matrix match ROLE_PERMISSIONS for every role.
  * 5. Super Admin Isolation: Super Admin possesses zero operational triage, investigation, playbook, or telemetry permissions.
@@ -81,14 +81,24 @@ export async function runAccessControlMatrixTests(): Promise<{
 
   const EXPECTED_VIEWS = [
     'overview',
+    'strategies',
+    'analytics',
+    'log_sources',
+    'data_components',
+    'mitre_explorer',
     'alerts',
     'investigations',
     'playbooks',
+    'seceng_overview',
     'mitre',
+    'itops_overview',
+    'itops_techniques',
+    'itops_mitigations',
     'tasks',
     'audit',
     'profile',
     'admin',
+    'platform_intelligence',
   ];
 
   // -------------------------------------------------------------------------
@@ -127,17 +137,17 @@ export async function runAccessControlMatrixTests(): Promise<{
   // -------------------------------------------------------------------------
   // 2. Workspace View Completeness & Alignment
   // -------------------------------------------------------------------------
-  test('ALL_WORKSPACE_VIEWS contains exactly 9 views', () => {
+  test('ALL_WORKSPACE_VIEWS contains all 19 canonical views', () => {
     assert(
-      ALL_WORKSPACE_VIEWS.length === 9,
-      `Expected 9 views in ALL_WORKSPACE_VIEWS, found ${ALL_WORKSPACE_VIEWS.length}`
+      ALL_WORKSPACE_VIEWS.length === 19,
+      `Expected 19 views in ALL_WORKSPACE_VIEWS, found ${ALL_WORKSPACE_VIEWS.length}`
     );
   });
 
-  test('All 9 expected workspace views are present without duplicates', () => {
+  test('All 19 expected workspace views are present without duplicates', () => {
     const presentViews = new Set(ALL_WORKSPACE_VIEWS.map((v) => v.id));
     assert(
-      presentViews.size === 9,
+      presentViews.size === 19,
       `Duplicate view IDs found: ${ALL_WORKSPACE_VIEWS.length} vs ${presentViews.size} unique`
     );
 
@@ -160,9 +170,10 @@ export async function runAccessControlMatrixTests(): Promise<{
   // -------------------------------------------------------------------------
   // 3. View Authorization Matrix Symmetry with ROLE_AUTHORIZED_VIEWS
   // -------------------------------------------------------------------------
-  test('Role view authorizations in matrix match ROLE_AUTHORIZED_VIEWS for all 4 roles', () => {
+  test('Role view authorizations in matrix match ROLE_AUTHORIZED_VIEWS and agree on table count for all 4 roles', () => {
     for (const role of EXPECTED_ROLES) {
       const authorizedViewsInService = AuthorizationService.ROLE_AUTHORIZED_VIEWS[role];
+      let tableAuthorizedCount = 0;
       for (const view of ALL_WORKSPACE_VIEWS) {
         const isAuthorizedByService = AuthorizationService.isViewAuthorized(role, view.id);
         const shouldBeAuthorized = authorizedViewsInService.includes(view.id);
@@ -170,7 +181,14 @@ export async function runAccessControlMatrixTests(): Promise<{
           isAuthorizedByService === shouldBeAuthorized,
           `View auth mismatch for role "${role}" on view "${view.id}": service=${isAuthorizedByService}, array=${shouldBeAuthorized}`
         );
+        if (isAuthorizedByService) {
+          tableAuthorizedCount++;
+        }
       }
+      assert(
+        tableAuthorizedCount === authorizedViewsInService.length,
+        `AccessControlMatrix table authorized count (${tableAuthorizedCount}) disagrees with ROLE_AUTHORIZED_VIEWS.${role}.length (${authorizedViewsInService.length})`
+      );
     }
   });
 
@@ -212,10 +230,11 @@ export async function runAccessControlMatrixTests(): Promise<{
     assert(itopsViews.includes('profile'), 'IT Operations must access profile');
   });
 
-  test('Super Admin is authorized for exactly 3 views', () => {
+  test('Super Admin is authorized for exactly 4 views (admin, platform_intelligence, audit, profile)', () => {
     const adminViews = AuthorizationService.ROLE_AUTHORIZED_VIEWS.super_admin;
-    assert(adminViews.length === 3, `Expected 3 views for super_admin, found ${adminViews.length}`);
+    assert(adminViews.length === 4, `Expected 4 views for super_admin, found ${adminViews.length}`);
     assert(adminViews.includes('admin'), 'Super Admin must access admin');
+    assert(adminViews.includes('platform_intelligence'), 'Super Admin must access platform_intelligence');
     assert(adminViews.includes('audit'), 'Super Admin must access audit');
     assert(adminViews.includes('profile'), 'Super Admin must access profile');
   });
