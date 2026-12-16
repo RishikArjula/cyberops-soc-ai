@@ -46,7 +46,7 @@ interface CopilotErrorPresentation {
   isTemporary: boolean;
 }
 
-function getCopilotErrorPresentation(error: CopilotApiError): CopilotErrorPresentation {
+export function getCopilotErrorPresentation(error: CopilotApiError): CopilotErrorPresentation {
   switch (error.code) {
     case 'RATE_LIMIT_EXCEEDED':
     case 'USER_CONCURRENCY_LIMIT_REACHED':
@@ -54,6 +54,9 @@ function getCopilotErrorPresentation(error: CopilotApiError): CopilotErrorPresen
       return { title: 'Request Temporarily Throttled', isTemporary: true };
     case 'QUOTA_EXHAUSTED':
       return { title: 'AI Service Quota Reached', isTemporary: false };
+    case 'RAG_WARMING_UP':
+    case 'RAG_READY_ERROR':
+      return { title: 'Knowledge Service Starting Up', isTemporary: true };
     case 'CIRCUIT_OPEN':
     case 'COPILOT_UNAVAILABLE':
     case 'RAG_UNAVAILABLE':
@@ -197,6 +200,7 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
   const {
     messages,
     isLoading,
+    loadingStatus,
     status,
     isCheckingStatus,
     statusError,
@@ -576,11 +580,23 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
               <div className="flex items-center space-x-2 text-[10px] text-slate-400 px-1">
                 <span className="font-medium text-slate-300">KRYPTRION Copilot</span>
                 <span>•</span>
-                <span className="font-mono text-cyan-400">Retrieving knowledge & synthesizing advisory...</span>
+                <span className="font-mono text-cyan-400">
+                  {loadingStatus === 'warming_up'
+                    ? 'Starting knowledge service...'
+                    : 'Retrieving knowledge & synthesizing advisory...'}
+                </span>
               </div>
               <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl rounded-tl-none px-4 py-3 text-xs text-slate-400 flex items-center space-x-2">
-                <div className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                <span className="text-slate-300 text-xs font-mono">Analyzing telemetry & ATT&CK knowledge base...</span>
+                <div
+                  className={`w-2 h-2 rounded-full animate-ping ${
+                    loadingStatus === 'warming_up' ? 'bg-amber-400' : 'bg-cyan-400'
+                  }`}
+                />
+                <span className="text-slate-300 text-xs font-mono">
+                  {loadingStatus === 'warming_up'
+                    ? 'Waking up the knowledge service. This may take up to a minute.'
+                    : 'Analyzing telemetry & ATT&CK knowledge base...'}
+                </span>
               </div>
             </div>
           )}

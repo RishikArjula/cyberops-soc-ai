@@ -12,6 +12,7 @@
 import {
   sendCopilotMessage,
   fetchCopilotStatus,
+  checkCopilotRagReadiness,
   CopilotClientError,
 } from '../services/copilotClientService';
 import type { CopilotChatResponse, CopilotStatusResponse } from '../server/ai/types';
@@ -567,6 +568,80 @@ async function runTests(): Promise<void> {
     assert(
       timeoutErr?.status === 504 && timeoutErr?.code === 'REQUEST_TIMEOUT',
       'Preserves XHR timeout as 504 REQUEST_TIMEOUT'
+    );
+
+    // -------------------------------------------------------------------------
+    // 5. checkCopilotRagReadiness quick check, wait mode timeout separation & RAG_WARMING_UP
+    // -------------------------------------------------------------------------
+    console.log('\n-- 5. RAG Readiness Precheck & Cold-Start Wait Contract --');
+
+    nextScenario = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      responseText: JSON.stringify({ configured: true, ready: true, requestId: 'req_ready_warm' }),
+    };
+    const quickWarm = await checkCopilotRagReadiness({ wait: false }, TEST_FAKE_TOKEN);
+    assert(
+      quickWarm.configured === true &&
+        quickWarm.ready === true &&
+        lastCapturedRequest?.url === '/api/copilot/rag-ready' &&
+        lastCapturedRequest?.timeout === 10_000,
+      'Quick readiness check hits GET /api/copilot/rag-ready with 10s timeout and returns ready=true'
+    );
+
+    nextScenario = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      responseText: JSON.stringify({ configured: true, ready: true, requestId: 'req_ready_wait' }),
+    };
+    const waitWarm = await checkCopilotRagReadiness({ wait: true }, TEST_FAKE_TOKEN);
+    assert(
+      waitWarm.configured === true &&
+        waitWarm.ready === true &&
+        lastCapturedRequest?.url === '/api/copilot/rag-ready?wait=1' &&
+        lastCapturedRequest?.timeout === 95_000,
+      'Cold-start wait mode hits GET /api/copilot/rag-ready?wait=1 with separate 95s timeout budget'
+    );
+
+    nextScenario = {
+      status: 503,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '15', 'X-Request-Id': 'req_warm_503' },
+      responseText: JSON.stringify({
+        error: 'The knowledge service is still waking up after an idle period. Please wait a few seconds and retry your question.',
+        code: 'RAG_WARMING_UP',
+        errorCategory: 'service_unavailable',
+        retryAfterSeconds: 15,
+      }),
+    };
+    const warmingErr = await expectClientError(
+      () => checkCopilotRagReadiness({ wait: true }, TEST_FAKE_TOKEN),
+      '503 RAG_WARMING_UP'
+    );
+    assert(
+      warmingErr?.status === 503 &&
+        warmingErr?.code === 'RAG_WARMING_UP' &&
+        warmingErr?.errorCategory === 'service_unavailable' &&
+        warmingErr?.retryAfterSeconds === 15 &&
+        warmingErr?.requestId === 'req_warm_503',
+      'Preserves 503 RAG_WARMING_UP error contract with Retry-After and requestId'
+    );
+
+    nextScenario = {
+      status: 504,
+      headers: { 'Content-Type': 'text/html' },
+      responseText: '<html>504 Gateway Timeout proxy-internal-trace</html>',
+    };
+    const proxyTimeoutErr = await expectClientError(
+      () => checkCopilotRagReadiness({ wait: true }, TEST_FAKE_TOKEN),
+      'Proxy 504 during readiness wait'
+    );
+    assert(
+      proxyTimeoutErr?.status === 504 &&
+        proxyTimeoutErr?.code === 'RAG_READY_ERROR' &&
+        proxyTimeoutErr?.errorCategory === 'service_unavailable' &&
+        proxyTimeoutErr?.message.includes('retry your question') &&
+        !proxyTimeoutErr?.message.includes('proxy-internal-trace'),
+      'Maps non-JSON 504 proxy cutoff during readiness wait to temporary RAG_READY_ERROR with retry guidance and zero HTML leak'
     );
   } finally {
     (globalThis as any).XMLHttpRequest = originalXhr;

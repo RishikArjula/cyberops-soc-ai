@@ -667,7 +667,27 @@ async function runHybridRagTests(): Promise<void> {
   const mockRagClient = new ExternalRagClient({
     baseUrl: 'https://kryptrion-rag-api.onrender.com',
     nodeEnv: 'production',
-    fetchImpl: async (_url, init) => {
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/health/ready')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ready',
+            application: 'KRYPTRION Role-Based RAG API',
+            checks: {
+              auth_config: 'ok',
+              llm_config: 'ok',
+              jwks: 'ok',
+              database: 'ok',
+              embedding: 'ok',
+            },
+            knowledge_base: 'ready',
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }
       ragCallCount++;
       const parsed = JSON.parse(String(init?.body || '{}')) as { question?: string };
       lastRagQuestion = parsed.question || '';

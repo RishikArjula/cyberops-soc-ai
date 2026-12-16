@@ -26,19 +26,32 @@ import type {
 } from './types';
 
 import {
+  ClientDisconnectedError,
   isProviderThrottling403,
   isQuotaExhaustionText,
   parseRetryAfterHeader,
 } from './copilotResilience';
 
 export const RAG_CHAT_PATH = '/api/v1/chat' as const;
+export const RAG_READY_PATH = '/health/ready' as const;
 export const DEFAULT_RAG_TIMEOUT_MS = 28_000;
+export const DEFAULT_RAG_WARMUP_BUDGET_MS = 90_000;
+export const DEFAULT_RAG_READY_PROBE_TIMEOUT_MS = 8_000;
+export const DEFAULT_RAG_READY_QUICK_PROBE_TIMEOUT_MS = 2_500;
+export const DEFAULT_RAG_READY_POLL_INTERVAL_MS = 3_000;
 export const MAX_RAG_RESPONSE_BYTES = 1_048_576; // 1 MB maximum upstream response payload
+const MAX_RAG_READY_RESPONSE_BYTES = 16_384; // 16 KB bounded readiness payload
 const MAX_RAG_ERROR_SNIPPET_BYTES = 4_096; // Bounded error inspection snippet (never echoed to callers)
 export const RAG_MODEL_IDENTIFIER = 'kryptrion-rag' as const;
 
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 30_000;
+const MIN_WARMUP_BUDGET_MS = 100;
+const MAX_WARMUP_BUDGET_MS = 180_000;
+const MIN_READY_PROBE_TIMEOUT_MS = 50;
+const MAX_READY_PROBE_TIMEOUT_MS = 15_000;
+const MIN_READY_POLL_INTERVAL_MS = 10;
+const MAX_READY_POLL_INTERVAL_MS = 15_000;
 
 // ============================================================================
 // Typed, Sanitized Error Hierarchy
@@ -52,6 +65,7 @@ export type RagErrorCode =
   | 'QUOTA_EXHAUSTED'
   | 'RAG_MALFORMED_RESPONSE'
   | 'RAG_UNAVAILABLE'
+  | 'RAG_WARMING_UP'
   | 'RAG_TIMEOUT';
 
 export class RagClientError extends Error {
@@ -133,11 +147,21 @@ export class RagUnavailableError extends RagClientError {
   }
 }
 
+export class RagWarmingUpError extends RagClientError {
+  constructor(
+    message = 'The knowledge service is still waking up after an idle period. Please wait a few seconds and retry your question.',
+    retryAfterSeconds = 15
+  ) {
+    super(message, 503, 'RAG_WARMING_UP', retryAfterSeconds, false);
+    this.name = 'RagWarmingUpError';
+  }
+}
+
 export class RagTimeoutError extends RagClientError {
   constructor(
     message = 'Knowledge service request timed out before returning a response. Please retry shortly.'
   ) {
-    super(message, 504, 'RAG_TIMEOUT', undefined, true);
+    super(message, 504, 'RAG_TIMEOUT', undefined, false);
     this.name = 'RagTimeoutError';
   }
 }
@@ -173,6 +197,7 @@ export interface RagBaseUrlResolution {
   ok: boolean;
   baseUrl?: string;
   endpointUrl?: string;
+  readyEndpointUrl?: string;
   reason?: 'missing' | 'invalid';
   error?: string;
 }
@@ -356,11 +381,13 @@ export function resolveRagApiBaseUrl(options?: {
   const normalizedPath = parsed.pathname.replace(/\/+$/, '');
   const baseUrl = `${parsed.origin}${normalizedPath}`;
   const endpointUrl = `${baseUrl}${RAG_CHAT_PATH}`;
+  const readyEndpointUrl = `${baseUrl}${RAG_READY_PATH}`;
 
   return {
     ok: true,
     baseUrl,
     endpointUrl,
+    readyEndpointUrl,
   };
 }
 
@@ -487,7 +514,12 @@ export type RagFetchImpl = (
 export interface RagClientOptions {
   baseUrl?: string;
   timeoutMs?: number;
+  warmupBudgetMs?: number;
+  readyProbeTimeoutMs?: number;
+  readyPollIntervalMs?: number;
   fetchImpl?: RagFetchImpl;
+  sleepFn?: (ms: number) => Promise<void>;
+  nowFn?: () => number;
   env?: Record<string, string | undefined>;
   nodeEnv?: string;
 }
@@ -498,11 +530,20 @@ export interface QueryExternalRagParams {
   signal?: AbortSignal;
 }
 
+export interface RagReadinessOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 export interface IRagClient {
   isConfigured(): boolean;
   getBaseUrl(): string | undefined;
   getEndpointUrl(): string | undefined;
+  getReadyEndpointUrl?(): string | undefined;
   getModelName(): string;
+  probeReadyOnce?(options?: RagReadinessOptions): Promise<boolean>;
+  checkQuickReady?(options?: RagReadinessOptions): Promise<boolean>;
+  ensureReady?(options?: { signal?: AbortSignal }): Promise<void>;
   query(params: QueryExternalRagParams): Promise<ExternalRagResponse>;
 }
 
@@ -511,6 +552,176 @@ function resolveTimeoutMs(rawTimeoutMs?: number): number {
     return DEFAULT_RAG_TIMEOUT_MS;
   }
   return Math.min(Math.max(Math.floor(rawTimeoutMs), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+}
+
+function resolveBoundedDurationMs(
+  rawMs: number | undefined,
+  envValue: string | undefined,
+  defaultMs: number,
+  minMs: number,
+  maxMs: number
+): number {
+  if (typeof rawMs === 'number' && Number.isFinite(rawMs)) {
+    return Math.min(Math.max(Math.floor(rawMs), minMs), maxMs);
+  }
+  if (typeof envValue === 'string' && /^\d+$/.test(envValue.trim())) {
+    const parsed = Number.parseInt(envValue.trim(), 10);
+    if (Number.isFinite(parsed)) {
+      return Math.min(Math.max(parsed, minMs), maxMs);
+    }
+  }
+  return defaultMs;
+}
+
+export const REQUIRED_RAG_READINESS_CHECKS = [
+  'auth_config',
+  'llm_config',
+  'jwks',
+  'database',
+  'embedding',
+] as const;
+
+/**
+ * Strictly validates that an HTTP 200 /health/ready response matches the Python RAG backend
+ * readiness schema:
+ *   {
+ *     "status": "ready",
+ *     "checks": { "auth_config": "ok", "llm_config": "ok", "jwks": "ok", "database": "ok", "embedding": "ok" },
+ *     "knowledge_base": "ready"
+ *   }
+ * Rejects missing/invalid Content-Type, malformed JSON, HTML, empty/arbitrary objects,
+ * missing or failed required checks, failed extra checks, and non-"ready" status values.
+ */
+export function isValidReadinessPayload(
+  rawText: string,
+  contentTypeHeader: string | null
+): boolean {
+  if (typeof contentTypeHeader !== 'string' || !/^application\/json(?:\s*;|$)/i.test(contentTypeHeader.trim())) {
+    return false;
+  }
+
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith('<')) {
+    return false;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (record.status !== 'ready') {
+    return false;
+  }
+
+  if (record.knowledge_base !== 'ready') {
+    return false;
+  }
+
+  const rawChecks = record.checks;
+  if (!rawChecks || typeof rawChecks !== 'object' || Array.isArray(rawChecks)) {
+    return false;
+  }
+
+  const checks = rawChecks as Record<string, unknown>;
+  for (const requiredKey of REQUIRED_RAG_READINESS_CHECKS) {
+    if (!Object.prototype.hasOwnProperty.call(checks, requiredKey)) {
+      return false;
+    }
+    if (checks[requiredKey] !== 'ok') {
+      return false;
+    }
+  }
+
+  // Also reject any additional check reported by the backend if its value is not strictly "ok"
+  for (const key of Object.keys(checks)) {
+    if (checks[key] !== 'ok') {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function sleepAbortable(
+  ms: number,
+  customSleepFn: ((delayMs: number) => Promise<void>) | undefined,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new ClientDisconnectedError();
+  }
+
+  const boundedMs = Math.max(0, Math.floor(ms));
+
+  // Default timer path: clears underlying setTimeout immediately on abort (zero dangling timers)
+  if (!customSleepFn) {
+    await new Promise<void>((resolve, reject) => {
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new ClientDisconnectedError());
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      timerId = setTimeout(() => {
+        cleanup();
+        resolve();
+      }, boundedMs);
+    });
+    return;
+  }
+
+  // Custom injected sleepFn path (used in deterministic virtual-clock unit tests)
+  if (!signal) {
+    await customSleepFn(boundedMs);
+    return;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new ClientDisconnectedError());
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  abortPromise.catch(() => {});
+  try {
+    await Promise.race([customSleepFn(boundedMs), abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+interface InFlightReadinessSession {
+  controller: AbortController;
+  waitersCount: number;
+  promise: Promise<void>;
+}
+
+interface InFlightQuickProbeSession {
+  controller: AbortController;
+  waitersCount: number;
+  promise: Promise<boolean>;
 }
 
 function validateBearerTokenForForwarding(accessToken: string): string {
@@ -666,17 +877,48 @@ async function readBoundedResponseText(
 export class ExternalRagClient implements IRagClient {
   private readonly urlResolution: RagBaseUrlResolution;
   private readonly timeoutMs: number;
+  private readonly warmupBudgetMs: number;
+  private readonly readyProbeTimeoutMs: number;
+  private readonly readyPollIntervalMs: number;
   private readonly fetchImpl: RagFetchImpl | undefined;
+  private readonly customSleepFn: ((ms: number) => Promise<void>) | undefined;
+  private readonly nowFn: () => number;
+  private inFlightReadiness: InFlightReadinessSession | null = null;
+  private inFlightQuickProbe: InFlightQuickProbeSession | null = null;
 
   constructor(options: RagClientOptions = {}) {
+    const env = options.env ?? process.env;
     this.urlResolution = resolveRagApiBaseUrl({
       baseUrl: options.baseUrl,
-      env: options.env,
+      env,
       nodeEnv: options.nodeEnv,
     });
     this.timeoutMs = resolveTimeoutMs(options.timeoutMs);
+    this.warmupBudgetMs = resolveBoundedDurationMs(
+      options.warmupBudgetMs,
+      env.RAG_WARMUP_BUDGET_MS,
+      DEFAULT_RAG_WARMUP_BUDGET_MS,
+      MIN_WARMUP_BUDGET_MS,
+      MAX_WARMUP_BUDGET_MS
+    );
+    this.readyProbeTimeoutMs = resolveBoundedDurationMs(
+      options.readyProbeTimeoutMs,
+      env.RAG_READY_PROBE_TIMEOUT_MS,
+      DEFAULT_RAG_READY_PROBE_TIMEOUT_MS,
+      MIN_READY_PROBE_TIMEOUT_MS,
+      MAX_READY_PROBE_TIMEOUT_MS
+    );
+    this.readyPollIntervalMs = resolveBoundedDurationMs(
+      options.readyPollIntervalMs,
+      env.RAG_READY_POLL_INTERVAL_MS,
+      DEFAULT_RAG_READY_POLL_INTERVAL_MS,
+      MIN_READY_POLL_INTERVAL_MS,
+      MAX_READY_POLL_INTERVAL_MS
+    );
     this.fetchImpl =
       options.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
+    this.customSleepFn = options.sleepFn;
+    this.nowFn = options.nowFn ?? (() => Date.now());
   }
 
   public isConfigured(): boolean {
@@ -691,8 +933,320 @@ export class ExternalRagClient implements IRagClient {
     return this.urlResolution.endpointUrl;
   }
 
+  public getReadyEndpointUrl(): string | undefined {
+    return this.urlResolution.readyEndpointUrl;
+  }
+
   public getModelName(): string {
     return RAG_MODEL_IDENTIFIER;
+  }
+
+  /**
+   * Performs a single bounded, unauthenticated GET /health/ready probe.
+   * Never forwards user JWTs or Authorization headers.
+   * Returns `true` only on HTTP 200 with a valid JSON readiness payload matching the backend schema.
+   * Throws `ClientDisconnectedError` if the caller signal aborts.
+   */
+  public async probeReadyOnce(options: RagReadinessOptions = {}): Promise<boolean> {
+    if (!this.isConfigured() || !this.urlResolution.readyEndpointUrl || !this.fetchImpl) {
+      return false;
+    }
+
+    if (options.signal?.aborted) {
+      throw new ClientDisconnectedError();
+    }
+
+    // Preserve tight remaining warmup budgets down to 1ms so the final probe cannot overshoot budget
+    const probeTimeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+        ? Math.min(Math.max(Math.floor(options.timeoutMs), 1), MAX_READY_PROBE_TIMEOUT_MS)
+        : this.readyProbeTimeoutMs;
+
+    const abortController = new AbortController();
+    let probeTimedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const handleCallerAbort = () => {
+      abortController.abort();
+    };
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', handleCallerAbort, { once: true });
+    }
+
+    timeoutId = setTimeout(() => {
+      probeTimedOut = true;
+      abortController.abort();
+    }, probeTimeoutMs);
+
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.urlResolution.readyEndpointUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+          },
+          redirect: 'error',
+          signal: abortController.signal,
+        });
+      } catch {
+        if (options.signal?.aborted && !probeTimedOut) {
+          throw new ClientDisconnectedError();
+        }
+        // Temporary network error, DNS/TLS error, redirect rejection, or probe timeout during startup
+        return false;
+      }
+
+      if (response.status !== 200) {
+        if (response.body && typeof response.body.cancel === 'function') {
+          await response.body.cancel().catch(() => {});
+        }
+        return false;
+      }
+
+      let rawText: string;
+      try {
+        rawText = await readBoundedResponseText(
+          response,
+          MAX_RAG_READY_RESPONSE_BYTES,
+          abortController.signal,
+          () => probeTimedOut
+        );
+      } catch {
+        if (options.signal?.aborted && !probeTimedOut) {
+          throw new ClientDisconnectedError();
+        }
+        return false;
+      }
+
+      return isValidReadinessPayload(rawText, response.headers?.get('Content-Type') ?? null);
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (options.signal) {
+        options.signal.removeEventListener('abort', handleCallerAbort);
+      }
+    }
+  }
+
+  /**
+   * Coalesced quick readiness check for GET /api/copilot/rag-ready (non-wait mode):
+   * - If a cold-start readiness loop is already active, returns `false` immediately without sending an extra probe.
+   * - Otherwise shares a single in-flight quick probe across simultaneous callers and aborts it if all waiters cancel.
+   */
+  public async checkQuickReady(options: RagReadinessOptions = {}): Promise<boolean> {
+    if (!this.isConfigured() || !this.urlResolution.readyEndpointUrl || !this.fetchImpl) {
+      return false;
+    }
+
+    if (options.signal?.aborted) {
+      throw new ClientDisconnectedError();
+    }
+
+    // If a cold-start polling session is already running, the service is known to be warming up
+    if (this.inFlightReadiness && !this.inFlightReadiness.controller.signal.aborted) {
+      return false;
+    }
+
+    let session = this.inFlightQuickProbe;
+    if (!session || session.controller.signal.aborted) {
+      const controller = new AbortController();
+      const createdSession: InFlightQuickProbeSession = {
+        controller,
+        waitersCount: 0,
+        promise: Promise.resolve(false),
+      };
+      createdSession.promise = this.probeReadyOnce({
+        signal: controller.signal,
+        timeoutMs: options.timeoutMs ?? DEFAULT_RAG_READY_QUICK_PROBE_TIMEOUT_MS,
+      }).finally(() => {
+        if (this.inFlightQuickProbe === createdSession) {
+          this.inFlightQuickProbe = null;
+        }
+      });
+      createdSession.promise.catch(() => {});
+      this.inFlightQuickProbe = createdSession;
+      session = createdSession;
+    }
+
+    session.waitersCount += 1;
+    let released = false;
+    const releaseWaiter = (shouldAbortIfLast: boolean) => {
+      if (released) return;
+      released = true;
+      session.waitersCount = Math.max(0, session.waitersCount - 1);
+      if (shouldAbortIfLast && session.waitersCount === 0) {
+        if (this.inFlightQuickProbe === session) {
+          this.inFlightQuickProbe = null;
+        }
+        session.controller.abort();
+      }
+    };
+
+    const callerSignal = options.signal;
+    if (!callerSignal) {
+      try {
+        return await session.promise;
+      } finally {
+        releaseWaiter(false);
+      }
+    }
+
+    let onCallerAbort: (() => void) | null = null;
+    const callerAbortPromise = new Promise<never>((_, reject) => {
+      onCallerAbort = () => {
+        releaseWaiter(true);
+        reject(new ClientDisconnectedError());
+      };
+      if (callerSignal.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    });
+    callerAbortPromise.catch(() => {});
+
+    try {
+      return await Promise.race([session.promise, callerAbortPromise]);
+    } finally {
+      if (onCallerAbort) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      releaseWaiter(false);
+    }
+  }
+
+  /**
+   * Ensures the Render RAG service is ready before submitting POST /api/v1/chat.
+   * Uses a single-flight coalesced polling loop shared across concurrent requests:
+   * - Warm service: first GET /health/ready succeeds immediately with zero wait.
+   * - Cold service: polls bounded by `warmupBudgetMs` (default 90s), separate from chat timeout (28s).
+   * - Caller cancellation: rejects only the cancelled waiter and aborts the shared loop when 0 waiters remain,
+   *   synchronously clearing `inFlightReadiness` so subsequent callers never join an aborted session.
+   * - Never sends POST /api/v1/chat and never forwards user JWTs to /health/ready.
+   */
+  public async ensureReady(options: { signal?: AbortSignal } = {}): Promise<void> {
+    if (!this.isConfigured() || !this.urlResolution.readyEndpointUrl) {
+      throw new RagUnavailableError(
+        'Knowledge service is not configured or has an invalid server URL.'
+      );
+    }
+
+    if (!this.fetchImpl) {
+      throw new RagUnavailableError(
+        'Knowledge service HTTP transport is unavailable in this server runtime.'
+      );
+    }
+
+    if (options.signal?.aborted) {
+      throw new ClientDisconnectedError();
+    }
+
+    let session = this.inFlightReadiness;
+    if (!session || session.controller.signal.aborted) {
+      const controller = new AbortController();
+      const createdSession: InFlightReadinessSession = {
+        controller,
+        waitersCount: 0,
+        promise: Promise.resolve(),
+      };
+      createdSession.promise = this.runReadinessPollingLoop(controller.signal).finally(() => {
+        if (this.inFlightReadiness === createdSession) {
+          this.inFlightReadiness = null;
+        }
+      });
+      // Prevent unhandled rejection if shared loop rejects after the last waiter already cancelled
+      createdSession.promise.catch(() => {});
+      this.inFlightReadiness = createdSession;
+      session = createdSession;
+    }
+
+    session.waitersCount += 1;
+    let released = false;
+    const releaseWaiter = (shouldAbortIfLast: boolean) => {
+      if (released) return;
+      released = true;
+      session.waitersCount = Math.max(0, session.waitersCount - 1);
+      if (shouldAbortIfLast && session.waitersCount === 0) {
+        if (this.inFlightReadiness === session) {
+          this.inFlightReadiness = null;
+        }
+        session.controller.abort();
+      }
+    };
+
+    const callerSignal = options.signal;
+    if (!callerSignal) {
+      try {
+        await session.promise;
+      } finally {
+        releaseWaiter(false);
+      }
+      return;
+    }
+
+    let onCallerAbort: (() => void) | null = null;
+    const callerAbortPromise = new Promise<never>((_, reject) => {
+      onCallerAbort = () => {
+        releaseWaiter(true);
+        reject(new ClientDisconnectedError());
+      };
+      if (callerSignal.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    });
+    callerAbortPromise.catch(() => {});
+
+    try {
+      await Promise.race([session.promise, callerAbortPromise]);
+    } finally {
+      if (onCallerAbort) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      releaseWaiter(false);
+    }
+  }
+
+  private async runReadinessPollingLoop(sharedSignal: AbortSignal): Promise<void> {
+    const deadlineMs = this.nowFn() + this.warmupBudgetMs;
+
+    while (true) {
+      if (sharedSignal.aborted) {
+        throw new ClientDisconnectedError();
+      }
+
+      const remainingBeforeProbe = deadlineMs - this.nowFn();
+      if (remainingBeforeProbe <= 0) {
+        throw new RagWarmingUpError();
+      }
+
+      const probeTimeoutMs = Math.min(this.readyProbeTimeoutMs, remainingBeforeProbe);
+      const isReady = await this.probeReadyOnce({
+        signal: sharedSignal,
+        timeoutMs: probeTimeoutMs,
+      });
+
+      if (isReady) {
+        return;
+      }
+
+      if (sharedSignal.aborted) {
+        throw new ClientDisconnectedError();
+      }
+
+      const remainingAfterProbe = deadlineMs - this.nowFn();
+      if (remainingAfterProbe <= 0) {
+        throw new RagWarmingUpError();
+      }
+
+      const delayMs = Math.min(this.readyPollIntervalMs, remainingAfterProbe);
+      await sleepAbortable(delayMs, this.customSleepFn, sharedSignal);
+    }
   }
 
   /**
@@ -720,7 +1274,7 @@ export class ExternalRagClient implements IRagClient {
     const cleanToken = validateBearerTokenForForwarding(params.accessToken);
 
     if (params.signal?.aborted) {
-      throw new RagTimeoutError('Knowledge service request was aborted before dispatch.');
+      throw new ClientDisconnectedError('Knowledge service request was aborted before dispatch.');
     }
 
     const requestBody: ExternalRagRequest = {
@@ -759,6 +1313,9 @@ export class ExternalRagClient implements IRagClient {
           signal: abortController.signal,
         });
       } catch {
+        if (params.signal?.aborted && !timedOut) {
+          throw new ClientDisconnectedError();
+        }
         if (timedOut || abortController.signal.aborted) {
           throw new RagTimeoutError();
         }

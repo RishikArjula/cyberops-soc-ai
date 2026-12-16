@@ -25,6 +25,12 @@ import {
   sanitizeUntrustedContent,
   evaluateDeterministicTriageSummary,
 } from './copilotContextAssembler';
+import {
+  isAuditOrGovernanceLogQuestion,
+  isLoginOrActivityQuestion,
+  isOperatorResponsibilitiesQuestion,
+  isUserDirectoryQuestion,
+} from './copilotIntentDetector';
 import { maskEmailAddresses } from './copilotResponseFormatter';
 import { normalizeAttackId } from '../../utils/mitreUtils';
 
@@ -222,6 +228,18 @@ export class CopilotKnowledgeRetriever {
           'platform:admin',
           role
         );
+      }
+      const requestsAuditOrActivity =
+        isAuditOrGovernanceLogQuestion(query) || isLoginOrActivityQuestion(query);
+      if (isUserDirectoryQuestion(query) && !requestsAuditOrActivity) {
+        return [];
+      }
+      if (
+        contextType === 'general_soc' &&
+        isOperatorResponsibilitiesQuestion(query) &&
+        !requestsAuditOrActivity
+      ) {
+        return [];
       }
       return this.retrieveSuperAdminGovernanceKnowledge(user, repos, limit);
     }

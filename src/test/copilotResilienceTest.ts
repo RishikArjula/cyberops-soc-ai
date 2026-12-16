@@ -33,16 +33,29 @@ import {
   GeminiTimeoutError,
   GeminiUnavailableError,
 } from '../server/ai/geminiClient';
-import { ExternalRagClient, IRagClient } from '../server/ai/ragClient';
+import {
+  DEFAULT_RAG_TIMEOUT_MS,
+  DEFAULT_RAG_WARMUP_BUDGET_MS,
+  ExternalRagClient,
+  IRagClient,
+  RagTimeoutError,
+  RagWarmingUpError,
+  isValidReadinessPayload,
+} from '../server/ai/ragClient';
+import { shouldCheckRagWarmupOnClient } from '../hooks/useCopilot';
 import { InMemoryUsageController } from '../server/ai/copilotUsageControl';
 import {
+  ClientDisconnectedError,
   CopilotDiagnosticRecord,
   DEFAULT_RETRY_POLICY,
   ProviderCircuitBreaker,
   computeRetryDelayMs,
+  emitCopilotDiagnostic,
+  executeWithResilience,
   isProviderThrottling403,
   isQuotaExhaustionText,
   parseRetryAfterHeader,
+  resolveCopilotDiagnosticSeverity,
 } from '../server/ai/copilotResilience';
 import {
   CopilotClientError,
@@ -69,6 +82,26 @@ function assert(condition: boolean, testName: string, detail?: string): void {
   }
 }
 
+const VALID_PYTHON_READY_BODY = JSON.stringify({
+  status: 'ready',
+  application: 'KRYPTRION Role-Based RAG API',
+  checks: {
+    auth_config: 'ok',
+    llm_config: 'ok',
+    jwks: 'ok',
+    database: 'ok',
+    embedding: 'ok',
+  },
+  knowledge_base: 'ready',
+});
+
+function createValidReadyResponse(): Response {
+  return new Response(VALID_PYTHON_READY_BODY, {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 const TEST_PROFILES: Record<string, UserProfile> = {
   'jwt-soc-analyst': {
     id: 'usr-resilience-soc',
@@ -86,6 +119,15 @@ const TEST_PROFILES: Record<string, UserProfile> = {
     role: 'soc_analyst',
     callsign: 'SPECTER-2',
     title: 'SOC Analyst',
+    accountStatus: 'approved',
+  },
+  'jwt-sec-eng': {
+    id: 'usr-resilience-seceng',
+    name: 'Samira Patel',
+    email: 'samira@kryptrion.test',
+    role: 'security_engineer',
+    callsign: 'WARDEN-1',
+    title: 'Security Engineer',
     accountStatus: 'approved',
   },
   'jwt-it-ops': {
@@ -488,7 +530,10 @@ async function runResilienceTests() {
 
   const testRagClient = new ExternalRagClient({
     baseUrl: 'https://rag-resilience.test',
-    fetchImpl: async () => {
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/health/ready')) {
+        return createValidReadyResponse();
+      }
       ragAttempts += 1;
       return ragFetchResponder(ragAttempts);
     },
@@ -1292,6 +1337,1168 @@ async function runResilienceTests() {
       }
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Group 9: Render Cold-Start Readiness (/health/ready), Non-Retryable 504,
+  //          Single-Flight Coalescing, Cancellation & Wall-Clock Retry Budget
+  // -------------------------------------------------------------------------
+  console.log('\n-- Group 9: Render Cold-Start Readiness & Non-Retryable RAG 504 --');
+
+  // 9a. Default timeout separation check (90s cold-start warmup vs 28s chat timeout)
+  assert(
+    DEFAULT_RAG_WARMUP_BUDGET_MS === 90_000 && DEFAULT_RAG_TIMEOUT_MS === 28_000,
+    'Cold-start warmup budget (90s) and chat timeout (28s) remain strictly separate'
+  );
+
+  // 9b. executeWithResilience accounts for actual request execution time (not only backoff delays)
+  {
+    let fakeNow = 1_000_000;
+    let opCalls = 0;
+    const sleepDurations: number[] = [];
+    const breaker = new ProviderCircuitBreaker({ failureThreshold: 5 }, () => fakeNow);
+    let caughtSlow503 = false;
+    try {
+      await executeWithResilience({
+        provider: 'rag',
+        circuitBreaker: breaker,
+        retryPolicy: {
+          maxRetries: 2,
+          baseDelayMs: 400,
+          maxDelayMs: 3000,
+          maxTotalRetryDurationMs: 6000,
+        },
+        operation: async () => {
+          opCalls += 1;
+          // Simulate a slow upstream attempt that takes 6,100ms before failing with 503
+          fakeNow += 6_100;
+          throw new Error('503 temporary overload');
+        },
+        classifyError: () => ({
+          status: 503,
+          code: 'RAG_UNAVAILABLE',
+          errorCategory: 'service_unavailable',
+          message: 'Unavailable',
+          retryable: true,
+          countsTowardCircuitBreaker: true,
+        }),
+        sleepFn: async (ms) => {
+          sleepDurations.push(ms);
+          fakeNow += ms;
+        },
+        nowFn: () => fakeNow,
+        randomFn: () => 0.5,
+      });
+    } catch {
+      caughtSlow503 = true;
+    }
+    assert(
+      caughtSlow503 && opCalls === 1 && sleepDurations.length === 0,
+      'executeWithResilience accounts for actual execution time and stops retrying once 6s budget is consumed'
+    );
+  }
+
+  // 9c. Warm backend: /health/ready succeeds immediately -> 0 sleep, NO JWT forwarded to /health/ready,
+  //     POST /api/v1/chat sent exactly once with caller JWT
+  {
+    let readyCalls = 0;
+    let chatCalls = 0;
+    let readyHadAuthHeader = false;
+    let chatAuthHeader = '';
+    const warmSleeps: number[] = [];
+
+    const warmRagClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 90_000,
+      readyPollIntervalMs: 1_000,
+      sleepFn: async (ms) => {
+        warmSleeps.push(ms);
+      },
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        const headers = new Headers(init?.headers);
+        if (urlStr.endsWith('/health/ready')) {
+          readyCalls += 1;
+          if (headers.has('Authorization')) {
+            readyHadAuthHeader = true;
+          }
+          return createValidReadyResponse();
+        }
+        chatCalls += 1;
+        chatAuthHeader = headers.get('Authorization') || '';
+        return new Response(
+          JSON.stringify({
+            answer: 'Phishing is social engineering designed to steal credentials.',
+            sources: [{ source: 'phishing-defense.pdf', page: 2 }],
+            retrieved_chunks: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    const warmRouter = createCopilotRouter({
+      geminiService: new GeminiCopilotService({}, async () => 'Gemini operational reply'),
+      ragClient: warmRagClient,
+      tokenVerifier: mockTokenVerifier,
+      usageController: new InMemoryUsageController({ maxConcurrentRequests: 5, maxRequestsPerMinutePerUser: 50 }),
+      repositoryBundle: testRepos,
+    });
+
+    await withRouterServer(warmRouter, async (warmBaseUrl) => {
+      const res = await postChat(warmBaseUrl, 'jwt-soc-analyst', { prompt: 'What is phishing?' });
+      assert(
+        res.status === 200 &&
+          readyCalls === 1 &&
+          warmSleeps.length === 0 &&
+          !readyHadAuthHeader &&
+          chatCalls === 1 &&
+          chatAuthHeader === 'Bearer jwt-soc-analyst',
+        'Warm backend: GET /health/ready succeeds immediately (0 sleep, no JWT), then sends POST /api/v1/chat once with JWT'
+      );
+
+      // Verify hybrid routing: operational query skips /health/ready and /api/v1/chat completely
+      const readyBeforeOp = readyCalls;
+      const chatBeforeOp = chatCalls;
+      const opRes = await postChat(warmBaseUrl, 'jwt-soc-analyst', {
+        prompt: 'Triage ALT-2026-1046',
+        contextType: 'alert_triage',
+        entityId: 'ALT-2026-1046',
+      });
+      assert(
+        opRes.status === 200 && readyCalls === readyBeforeOp && chatCalls === chatBeforeOp,
+        'Operational query routes to Gemini without calling RAG /health/ready or /api/v1/chat'
+      );
+
+      // Verify /api/copilot/rag-ready auth enforcement & quick response across all 4 roles
+      const unauthReady = await fetch(`${warmBaseUrl}/api/copilot/rag-ready`);
+      assert(unauthReady.status === 401, 'GET /api/copilot/rag-ready rejects unauthenticated callers with 401');
+
+      for (const token of ['jwt-soc-analyst', 'jwt-sec-eng', 'jwt-it-ops', 'jwt-super-admin']) {
+        const r = await fetch(`${warmBaseUrl}/api/copilot/rag-ready`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const body = await r.json();
+        assert(
+          r.status === 200 && body.configured === true && body.ready === true,
+          `GET /api/copilot/rag-ready returns ready=true for authenticated ${token}`
+        );
+      }
+    });
+  }
+
+  // 9d. Cold backend: /health/ready initially returns 502, 503, 504, HTML 200, {ready:false}, and network error,
+  //     then returns 200 JSON -> POST /api/v1/chat is called ONLY ONCE after readiness succeeds!
+  {
+    let coldNow = 2_000_000;
+    let readyProbeIndex = 0;
+    let chatCallsDuringCold = 0;
+    let chatCalledBeforeReady = false;
+    let readyAuthLeaked = false;
+    let isBackendReady = false;
+
+    const coldRagClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 90_000,
+      readyPollIntervalMs: 3_000,
+      nowFn: () => coldNow,
+      sleepFn: async (ms) => {
+        coldNow += ms;
+      },
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        const headers = new Headers(init?.headers);
+        if (urlStr.endsWith('/health/ready')) {
+          if (headers.has('Authorization')) readyAuthLeaked = true;
+          readyProbeIndex += 1;
+          if (readyProbeIndex === 1) return new Response('Bad Gateway', { status: 502 });
+          if (readyProbeIndex === 2) return new Response('Starting up', { status: 503 });
+          if (readyProbeIndex === 3) return new Response('Gateway Timeout', { status: 504 });
+          if (readyProbeIndex === 4) {
+            return new Response('<html><body>Render waking up...</body></html>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html' },
+            });
+          }
+          if (readyProbeIndex === 5) {
+            return new Response(JSON.stringify({ status: 'not_ready', ready: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (readyProbeIndex === 6) {
+            throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+          }
+          isBackendReady = true;
+          return createValidReadyResponse();
+        }
+        if (!isBackendReady) chatCalledBeforeReady = true;
+        chatCallsDuringCold += 1;
+        return new Response(
+          JSON.stringify({
+            answer: 'MFA adds a second authentication factor beyond passwords.',
+            sources: [{ source: 'nist-800-63b.pdf', page: 5 }],
+            retrieved_chunks: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    const coldRouter = createCopilotRouter({
+      geminiService: new GeminiCopilotService({}, async () => 'Should not fall back to Gemini'),
+      ragClient: coldRagClient,
+      tokenVerifier: mockTokenVerifier,
+      usageController: new InMemoryUsageController({ maxConcurrentRequests: 5, maxRequestsPerMinutePerUser: 50 }),
+      repositoryBundle: testRepos,
+    });
+
+    await withRouterServer(coldRouter, async (coldBaseUrl) => {
+      const res = await postChat(coldBaseUrl, 'jwt-soc-analyst', {
+        prompt: 'What is multi-factor authentication?',
+      });
+      assert(
+        res.status === 200 &&
+          readyProbeIndex === 7 &&
+          chatCallsDuringCold === 1 &&
+          !chatCalledBeforeReady &&
+          !readyAuthLeaked &&
+          res.body.model === 'kryptrion-rag',
+        'Cold backend: polls through 502/503/504/HTML/not_ready/network errors (0 JWT leaked) and sends POST /api/v1/chat once only after ready'
+      );
+    });
+  }
+
+  // 9e. Cold backend readiness budget expires -> HTTP 503 RAG_WARMING_UP, 0 chat POSTs,
+  //     0 Gemini fallback, circuit breaker stays closed so user can retry cleanly!
+  {
+    let budgetNow = 3_000_000;
+    let readyCount = 0;
+    let chatCount = 0;
+    let geminiFallbackCount = 0;
+    let serviceNowWarm = false;
+
+    const warmingClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 9_000,
+      readyPollIntervalMs: 3_000,
+      nowFn: () => budgetNow,
+      sleepFn: async (ms) => {
+        budgetNow += ms;
+      },
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/health/ready')) {
+          readyCount += 1;
+          if (!serviceNowWarm) {
+            return new Response('Starting', { status: 503 });
+          }
+          return createValidReadyResponse();
+        }
+        chatCount += 1;
+        return new Response(
+          JSON.stringify({
+            answer: 'Zero Trust verifies every request explicitly.',
+            sources: [{ source: 'nist-800-207.pdf', page: 1 }],
+            retrieved_chunks: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    const warmingRouter = createCopilotRouter({
+      geminiService: new GeminiCopilotService({}, async () => {
+        geminiFallbackCount += 1;
+        return 'Unexpected Gemini fallback';
+      }),
+      ragClient: warmingClient,
+      tokenVerifier: mockTokenVerifier,
+      usageController: new InMemoryUsageController({ maxConcurrentRequests: 5, maxRequestsPerMinutePerUser: 50 }),
+      repositoryBundle: testRepos,
+      resilienceConfig: {
+        circuitBreaker: { failureThreshold: 1, cooldownMs: 30_000 },
+      },
+    });
+
+    await withRouterServer(warmingRouter, async (warmingBaseUrl) => {
+      const expiredRes = await postChat(warmingBaseUrl, 'jwt-soc-analyst', {
+        prompt: 'What is zero trust architecture?',
+      });
+      assert(
+        expiredRes.status === 503 &&
+          expiredRes.body.code === 'RAG_WARMING_UP' &&
+          expiredRes.body.errorCategory === 'service_unavailable' &&
+          Number(expiredRes.headers.get('Retry-After')) > 0 &&
+          readyCount >= 3 &&
+          chatCount === 0 &&
+          geminiFallbackCount === 0,
+        'Warmup budget expiry returns 503 RAG_WARMING_UP with Retry-After, 0 chat POSTs, and 0 Gemini fallback'
+      );
+
+      // Verify /api/copilot/rag-ready?wait=1 also returns 503 RAG_WARMING_UP when budget expires
+      const waitReadyRes = await fetch(`${warmingBaseUrl}/api/copilot/rag-ready?wait=1`, {
+        headers: { Authorization: 'Bearer jwt-soc-analyst' },
+      });
+      const waitReadyBody = await waitReadyRes.json();
+      assert(
+        waitReadyRes.status === 503 && waitReadyBody.code === 'RAG_WARMING_UP' && chatCount === 0,
+        'GET /api/copilot/rag-ready?wait=1 returns 503 RAG_WARMING_UP on budget expiry with 0 chat POSTs'
+      );
+
+      // Verify RAG_WARMING_UP did NOT trip the circuit breaker (threshold=1): immediate retry succeeds once warm!
+      serviceNowWarm = true;
+      const retryRes = await postChat(warmingBaseUrl, 'jwt-soc-analyst', {
+        prompt: 'What is zero trust architecture?',
+      });
+      assert(
+        retryRes.status === 200 && chatCount === 1,
+        'RAG_WARMING_UP does not open circuit breaker; immediate retry succeeds once backend is ready'
+      );
+    });
+  }
+
+  // 9f. Chat HTTP 504 / RagTimeoutError -> strictly NON-RETRYABLE (0 duplicate POST /api/v1/chat calls!)
+  {
+    let chatPostAttempts = 0;
+    const timeoutSleeps: number[] = [];
+
+    const timeoutRagClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/health/ready')) {
+          return createValidReadyResponse();
+        }
+        chatPostAttempts += 1;
+        return new Response('Gateway Timeout', { status: 504 });
+      },
+    });
+
+    const timeoutRouter = createCopilotRouter({
+      geminiService: new GeminiCopilotService({}, async () => 'Should not run'),
+      ragClient: timeoutRagClient,
+      tokenVerifier: mockTokenVerifier,
+      usageController: new InMemoryUsageController({ maxConcurrentRequests: 5, maxRequestsPerMinutePerUser: 50 }),
+      repositoryBundle: testRepos,
+      resilienceConfig: {
+        retryPolicy: { maxRetries: 2, baseDelayMs: 100, maxDelayMs: 500, maxTotalRetryDurationMs: 6000 },
+        sleepFn: async (ms) => {
+          timeoutSleeps.push(ms);
+        },
+      },
+    });
+
+    await withRouterServer(timeoutRouter, async (timeoutBaseUrl) => {
+      const res504 = await postChat(timeoutBaseUrl, 'jwt-soc-analyst', {
+        prompt: 'Explain ransomware containment steps.',
+      });
+      const ragTimeoutInstance = new RagTimeoutError();
+      const ragWarmingInstance = new RagWarmingUpError();
+      assert(
+        res504.status === 504 &&
+          res504.body.code === 'RAG_TIMEOUT' &&
+          res504.body.errorCategory === 'timeout' &&
+          chatPostAttempts === 1 &&
+          timeoutSleeps.length === 0 &&
+          ragTimeoutInstance.retryable === false &&
+          ragWarmingInstance.retryable === false,
+        'Chat HTTP 504 / RagTimeoutError is non-retryable: strictly 1 POST /api/v1/chat (0 duplicate retries)'
+      );
+    });
+  }
+
+  // 9g. Concurrent requests share SINGLE-FLIGHT readiness polling & partial cancellation safety:
+  //     - Caller A and Caller B both wait while cold -> shared single-flight poller (not doubled probes!)
+  //     - Caller A cancels mid-warmup -> ONLY Caller A rejects with ClientDisconnectedError;
+  //       Caller B remains attached and completes once backend becomes ready!
+  {
+    let probeCount = 0;
+    let releaseFirstProbe!: () => void;
+    let firstProbeStarted!: () => void;
+    const firstProbeReadyPromise = new Promise<void>((r) => {
+      firstProbeStarted = r;
+    });
+    const firstProbeGate = new Promise<void>((r) => {
+      releaseFirstProbe = r;
+    });
+
+    const sharedClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 30_000,
+      readyPollIntervalMs: 25,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/health/ready')) {
+          probeCount += 1;
+          if (probeCount === 1) {
+            firstProbeStarted();
+            await firstProbeGate;
+            return new Response('Starting', { status: 503 });
+          }
+          return createValidReadyResponse();
+        }
+        return new Response(
+          JSON.stringify({ answer: 'OK', sources: [{ source: 'doc.pdf', page: 1 }], retrieved_chunks: 1 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    const ctrlA = new AbortController();
+    const ctrlB = new AbortController();
+
+    const waitA = sharedClient.ensureReady({ signal: ctrlA.signal });
+    await firstProbeReadyPromise;
+    // Caller B attaches while probe 1 is already in flight
+    const waitB = sharedClient.ensureReady({ signal: ctrlB.signal });
+
+    // Cancel Caller A while Caller B is still waiting
+    ctrlA.abort();
+    let callerACancelled = false;
+    try {
+      await waitA;
+    } catch (err) {
+      callerACancelled = err instanceof ClientDisconnectedError;
+    }
+
+    // Release probe 1 -> shared loop runs probe 2 -> Caller B resolves cleanly!
+    releaseFirstProbe();
+    let callerBSucceeded = false;
+    try {
+      await waitB;
+      callerBSucceeded = true;
+    } catch {
+      callerBSucceeded = false;
+    }
+
+    assert(
+      callerACancelled && callerBSucceeded && probeCount === 2,
+      'Single-flight readiness coalesces concurrent waiters (probeCount=2, not doubled) and cancelling 1 waiter does not abort remaining waiters'
+    );
+  }
+
+  // 9h. Cancelling the LAST waiter during readiness polling aborts the shared poller immediately
+  //     and releases Express concurrency & in-flight dedupe slots
+  {
+    let lastWaiterProbeAborted = false;
+    let readinessProbeCount = 0;
+    let chatPostCountAfterCancel = 0;
+    let notifyProbeEntered!: () => void;
+    const probeEnteredPromise = new Promise<void>((r) => {
+      notifyProbeEntered = r;
+    });
+
+    const cancelReadyUsage = new InMemoryUsageController({
+      maxConcurrentRequests: 2,
+      maxConcurrentPerUser: 2,
+      maxRequestsPerMinutePerUser: 50,
+    });
+
+    const cancelReadyClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 30_000,
+      readyPollIntervalMs: 1_000,
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith('/health/ready')) {
+          readinessProbeCount += 1;
+          notifyProbeEntered();
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                lastWaiterProbeAborted = true;
+                reject(new Error('Readiness probe aborted'));
+              },
+              { once: true }
+            );
+          });
+        }
+        chatPostCountAfterCancel += 1;
+        return new Response('Should never be called', { status: 500 });
+      },
+    });
+
+    const cancelReadyRouter = createCopilotRouter({
+      geminiService: new GeminiCopilotService({}, async () => 'Unused'),
+      ragClient: cancelReadyClient,
+      tokenVerifier: mockTokenVerifier,
+      usageController: cancelReadyUsage,
+      repositoryBundle: testRepos,
+    });
+
+    await withRouterServer(cancelReadyRouter, async (cancelBaseUrl) => {
+      const reqAbort = new AbortController();
+      const pendingFetch = fetch(`${cancelBaseUrl}/api/copilot/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer jwt-soc-analyst',
+        },
+        body: JSON.stringify({ prompt: 'What is ransomware?' }),
+        signal: reqAbort.signal,
+      }).catch(() => null);
+
+      await probeEnteredPromise;
+      reqAbort.abort();
+      await pendingFetch;
+      await new Promise((r) => setTimeout(r, 80));
+
+      assert(
+        lastWaiterProbeAborted &&
+          readinessProbeCount === 1 &&
+          chatPostCountAfterCancel === 0 &&
+          cancelReadyUsage.getMetrics().activeRequests === 0,
+        'Client disconnect during readiness polling aborts shared probe immediately, sends 0 chat POSTs, and releases all slots'
+      );
+    });
+  }
+
+  // 9i. Strict readiness payload & HTTP status validation (Fix 1)
+  {
+    assert(
+      isValidReadinessPayload(VALID_PYTHON_READY_BODY, 'application/json') === true &&
+        isValidReadinessPayload(VALID_PYTHON_READY_BODY, 'application/json; charset=utf-8') === true,
+      'Strict readiness validator accepts exact HTTP 200 Python /health/ready schema with application/json'
+    );
+
+    const invalidPayloadCases: Array<{ label: string; body: string; contentType: string | null }> = [
+      { label: 'empty JSON object {}', body: '{}', contentType: 'application/json' },
+      { label: 'arbitrary JSON', body: JSON.stringify({ foo: 'bar' }), contentType: 'application/json' },
+      { label: 'malformed JSON', body: '{"status":"ready",', contentType: 'application/json' },
+      {
+        label: 'missing required check (database)',
+        body: JSON.stringify({
+          status: 'ready',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: 'ok', embedding: 'ok' },
+          knowledge_base: 'ready',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'failed required check (embedding=error)',
+        body: JSON.stringify({
+          status: 'ready',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: 'ok', database: 'ok', embedding: 'error' },
+          knowledge_base: 'ready',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'boolean false check (jwks=false)',
+        body: JSON.stringify({
+          status: 'ready',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: false, database: 'ok', embedding: 'ok' },
+          knowledge_base: 'ready',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'extra unknown failed check',
+        body: JSON.stringify({
+          status: 'ready',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: 'ok', database: 'ok', embedding: 'ok', vector_store: 'failed' },
+          knowledge_base: 'ready',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'unknown status (booting)',
+        body: JSON.stringify({
+          status: 'booting',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: 'ok', database: 'ok', embedding: 'ok' },
+          knowledge_base: 'ready',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'non-ready knowledge_base',
+        body: JSON.stringify({
+          status: 'ready',
+          checks: { auth_config: 'ok', llm_config: 'ok', jwks: 'ok', database: 'ok', embedding: 'ok' },
+          knowledge_base: 'loading',
+        }),
+        contentType: 'application/json',
+      },
+      {
+        label: 'missing Content-Type header',
+        body: VALID_PYTHON_READY_BODY,
+        contentType: null,
+      },
+      {
+        label: 'invalid Content-Type (text/plain)',
+        body: VALID_PYTHON_READY_BODY,
+        contentType: 'text/plain',
+      },
+      {
+        label: 'HTML page',
+        body: '<html><body>Waking up</body></html>',
+        contentType: 'text/html',
+      },
+    ];
+
+    let allRejected = true;
+    for (const c of invalidPayloadCases) {
+      if (isValidReadinessPayload(c.body, c.contentType) !== false) {
+        allRejected = false;
+        console.error(`    Unexpectedly accepted: ${c.label}`);
+      }
+    }
+    assert(
+      allRejected,
+      'Strict readiness validator rejects {}, arbitrary JSON, malformed JSON, missing/failed/extra-failed checks, unknown status, missing/invalid Content-Type, and HTML'
+    );
+
+    // Reject HTTP 201 and HTTP 202 even when body & Content-Type are valid
+    for (const non200Status of [201, 202]) {
+      const statusClient = new ExternalRagClient({
+        baseUrl: 'https://kryptrion-rag-api.onrender.com',
+        nodeEnv: 'production',
+        fetchImpl: async () =>
+          new Response(VALID_PYTHON_READY_BODY, {
+            status: non200Status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      });
+      const accepted = await statusClient.probeReadyOnce();
+      assert(
+        accepted === false,
+        `probeReadyOnce strictly requires HTTP 200 and rejects HTTP ${non200Status}`
+      );
+    }
+  }
+
+  // 9j. Deterministic regression test for single-flight post-abort race (Fix 2):
+  //     New Caller B enters ensureReady() synchronously immediately after final Caller A cancels,
+  //     BEFORE Caller A's session .finally() microtask runs. Caller B MUST start a fresh session and succeed!
+  {
+    let raceProbeNum = 0;
+    let firstProbeStartedResolve!: () => void;
+    const firstProbeStartedPromise = new Promise<void>((r) => {
+      firstProbeStartedResolve = r;
+    });
+
+    const raceClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 10_000,
+      readyPollIntervalMs: 20,
+      fetchImpl: async (_url, init) => {
+        raceProbeNum += 1;
+        if (raceProbeNum === 1) {
+          firstProbeStartedResolve();
+          return new Promise<Response>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () => rej(new Error('Probe 1 aborted')), { once: true });
+          });
+        }
+        return createValidReadyResponse();
+      },
+    });
+
+    const ctrlFirst = new AbortController();
+    const ctrlSecond = new AbortController();
+
+    const pFirst = raceClient.ensureReady({ signal: ctrlFirst.signal });
+    await firstProbeStartedPromise;
+
+    // Abort final waiter AND immediately (same tick, before any await) start a new caller!
+    ctrlFirst.abort();
+    const pSecond = raceClient.ensureReady({ signal: ctrlSecond.signal });
+
+    let firstCancelled = false;
+    try {
+      await pFirst;
+    } catch (err) {
+      firstCancelled = err instanceof ClientDisconnectedError;
+    }
+
+    let secondSucceeded = false;
+    try {
+      await pSecond;
+      secondSucceeded = true;
+    } catch {
+      secondSucceeded = false;
+    }
+
+    assert(
+      firstCancelled && secondSucceeded && raceProbeNum === 2,
+      'Single-flight post-abort race fixed: new caller arriving synchronously after final waiter cancels starts fresh session and succeeds'
+    );
+  }
+
+  // 9k. Abortable default polling sleep clears underlying timer immediately without dangling wait (Fix 5)
+  {
+    let sleepProbeCount = 0;
+    let firstReturnedResolve!: () => void;
+    const firstReturnedPromise = new Promise<void>((r) => {
+      firstReturnedResolve = r;
+    });
+
+    // No custom sleepFn -> exercises default setTimeout-based sleepAbortable with 10s interval
+    const sleepAbortClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 30_000,
+      readyPollIntervalMs: 10_000,
+      fetchImpl: async () => {
+        sleepProbeCount += 1;
+        firstReturnedResolve();
+        return new Response('Starting', { status: 503 });
+      },
+    });
+
+    const sleepCtrl = new AbortController();
+    const startedAt = Date.now();
+    const sleepWait = sleepAbortClient.ensureReady({ signal: sleepCtrl.signal });
+    await firstReturnedPromise;
+    await new Promise((r) => setTimeout(r, 20));
+    sleepCtrl.abort();
+
+    let abortedDuringSleep = false;
+    try {
+      await sleepWait;
+    } catch (err) {
+      abortedDuringSleep = err instanceof ClientDisconnectedError;
+    }
+    const elapsedMs = Date.now() - startedAt;
+
+    assert(
+      abortedDuringSleep && sleepProbeCount === 1 && elapsedMs < 500,
+      `Aborting during 10s polling sleep rejects immediately (${elapsedMs}ms) with ClientDisconnectedError and clears underlying timer`
+    );
+  }
+
+  // 9l. Tiny remaining warmup budget does not overshoot probe timeout (Fix 6)
+  {
+    let tinyNow = 5_000_000;
+    let tinyProbeCalls = 0;
+    let secondProbeAbortedAtMs = 0;
+
+    const tinyBudgetClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      warmupBudgetMs: 120,
+      readyProbeTimeoutMs: 5_000,
+      readyPollIntervalMs: 10,
+      nowFn: () => tinyNow,
+      sleepFn: async (ms) => {
+        tinyNow += ms;
+      },
+      fetchImpl: async (_url, init) => {
+        tinyProbeCalls += 1;
+        if (tinyProbeCalls === 1) {
+          // Consume 95ms (plus 10ms sleep = 105ms -> only 15ms remaining for probe 2!)
+          tinyNow += 95;
+          return new Response('Starting', { status: 503 });
+        }
+        const probe2Start = Date.now();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              secondProbeAbortedAtMs = Date.now() - probe2Start;
+              tinyNow += 15;
+              reject(new Error('Probe 2 timed out within 15ms remaining budget'));
+            },
+            { once: true }
+          );
+        });
+      },
+    });
+
+    let tinyBudgetExpired = false;
+    try {
+      await tinyBudgetClient.ensureReady();
+    } catch (err) {
+      tinyBudgetExpired = err instanceof RagWarmingUpError;
+    }
+
+    assert(
+      tinyBudgetExpired && tinyProbeCalls === 2 && secondProbeAbortedAtMs < 45,
+      `Tiny remaining warmup budget (15ms) caps probe timeout without overshooting to 50ms (aborted in ${secondProbeAbortedAtMs}ms)`
+    );
+  }
+
+  // 9m. Coalesced quick readiness probes avoid redundant bursts (Fix 6)
+  {
+    let quickProbeCalls = 0;
+    let releaseQuickProbe!: () => void;
+    let quickProbeEntered!: () => void;
+    const quickEnteredPromise = new Promise<void>((r) => {
+      quickProbeEntered = r;
+    });
+    const quickGate = new Promise<void>((r) => {
+      releaseQuickProbe = r;
+    });
+
+    const quickClient = new ExternalRagClient({
+      baseUrl: 'https://kryptrion-rag-api.onrender.com',
+      nodeEnv: 'production',
+      fetchImpl: async () => {
+        quickProbeCalls += 1;
+        quickProbeEntered();
+        await quickGate;
+        return createValidReadyResponse();
+      },
+    });
+
+    const q1 = quickClient.checkQuickReady();
+    await quickEnteredPromise;
+    const q2 = quickClient.checkQuickReady();
+    releaseQuickProbe();
+    const [r1, r2] = await Promise.all([q1, q2]);
+
+    assert(
+      r1 === true && r2 === true && quickProbeCalls === 1,
+      'Concurrent checkQuickReady() calls coalesce into a single GET /health/ready probe'
+    );
+  }
+
+  // 9n. Stale operational entityId in drawer still allows warmup precheck for general questions (Fix 3)
+  {
+    assert(
+      shouldCheckRagWarmupOnClient('What is phishing?', undefined, 'ALT-2026-1046', 'soc_analyst') === true &&
+        shouldCheckRagWarmupOnClient('What is phishing?', undefined, 'ALT-2026-1046', 'security_engineer') === true &&
+        shouldCheckRagWarmupOnClient('What is phishing?', undefined, 'ALT-2026-1046', 'it_operations') === true,
+      'General question "What is phishing?" with stale operational entityId runs warmup precheck for operational roles'
+    );
+    assert(
+      shouldCheckRagWarmupOnClient('What is phishing?', undefined, 'ALT-2026-1046', 'super_admin') === false &&
+        shouldCheckRagWarmupOnClient('What is phishing?', undefined, undefined, 'super_admin') === true,
+      'Super Admin preserves entityId isolation (skips warmup when entityId present; runs warmup for general questions without entityId)'
+    );
+    assert(
+      shouldCheckRagWarmupOnClient('Explain this alert', undefined, 'ALT-2026-1046', 'soc_analyst') === false &&
+        shouldCheckRagWarmupOnClient('Triage ALT-2026-1046', undefined, undefined, 'soc_analyst') === false &&
+        shouldCheckRagWarmupOnClient('Explain SIM-WIN-001', undefined, undefined, 'soc_analyst') === false,
+      'Operational and contextual prompts still skip RAG warmup precheck and stay on operational Gemini path'
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Group 10: Copilot Diagnostic Logging Severity & Structured JSON Integrity
+  // ---------------------------------------------------------------------------
+  console.log('\n-- Group 10: Copilot Diagnostic Logging Severity --');
+
+  {
+    const infoCalls: string[] = [];
+    const warnCalls: string[] = [];
+    const errorCalls: string[] = [];
+    const origInfo = console.info;
+    const origWarn = console.warn;
+    const origError = console.error;
+
+    const resetConsoleSpies = () => {
+      infoCalls.length = 0;
+      warnCalls.length = 0;
+      errorCalls.length = 0;
+    };
+
+    const parseDiagLine = (line: string): Record<string, any> | null => {
+      // Must be valid top-level single-line JSON (no leading non-JSON prefix like "[CopilotDiagnostic] ")
+      if (!line.startsWith('{') || !line.endsWith('}')) return null;
+      try {
+        const parsed = JSON.parse(line);
+        return parsed?.component === 'CopilotDiagnostic' ? parsed : null;
+      } catch {
+        return null;
+      }
+    };
+
+    console.info = (...args: unknown[]) => infoCalls.push(args.map(String).join(' '));
+    console.warn = (...args: unknown[]) => warnCalls.push(args.map(String).join(' '));
+    console.error = (...args: unknown[]) => errorCalls.push(args.map(String).join(' '));
+
+    try {
+      // 10a. Successful RAG request (HTTP 200) -> INFO via console.info, valid top-level JSON, never console.error
+      resetConsoleSpies();
+      emitCopilotDiagnostic({
+        event: 'copilot_request',
+        timestamp: '2026-12-15T12:00:00.000Z',
+        requestId: 'req_log_rag_200',
+        role: 'soc_analyst',
+        provider: 'rag',
+        status: 200,
+        errorCategory: 'none',
+        code: 'OK',
+        latencyMs: 19651,
+        retryCount: 0,
+        circuitState: 'closed',
+        outcome: 'success',
+      });
+      const ragParsed = infoCalls.length === 1 ? parseDiagLine(infoCalls[0]) : null;
+      assert(
+        infoCalls.length === 1 &&
+          warnCalls.length === 0 &&
+          errorCalls.length === 0 &&
+          ragParsed?.component === 'CopilotDiagnostic' &&
+          ragParsed?.severity === 'INFO' &&
+          ragParsed?.event === 'copilot_request' &&
+          ragParsed?.timestamp === '2026-12-15T12:00:00.000Z' &&
+          ragParsed?.requestId === 'req_log_rag_200' &&
+          ragParsed?.role === 'soc_analyst' &&
+          ragParsed?.provider === 'rag' &&
+          ragParsed?.status === 200 &&
+          ragParsed?.errorCategory === 'none' &&
+          ragParsed?.code === 'OK' &&
+          ragParsed?.latencyMs === 19651 &&
+          ragParsed?.retryCount === 0 &&
+          ragParsed?.circuitState === 'closed' &&
+          ragParsed?.outcome === 'success',
+        'Successful RAG request (HTTP 200) logs valid top-level JSON at INFO via console.info with all diagnostic fields intact (never ERROR)'
+      );
+
+      // 10b. Successful Gemini request (HTTP 200) -> INFO via console.info, valid top-level JSON, never console.error
+      resetConsoleSpies();
+      emitCopilotDiagnostic({
+        event: 'copilot_request',
+        timestamp: '2026-12-15T12:00:01.000Z',
+        requestId: 'req_log_gemini_200',
+        role: 'super_admin',
+        provider: 'gemini',
+        status: 200,
+        errorCategory: 'none',
+        code: 'OK',
+        latencyMs: 2404,
+        retryCount: 0,
+        circuitState: 'closed',
+        outcome: 'success',
+      });
+      const gemParsed = infoCalls.length === 1 ? parseDiagLine(infoCalls[0]) : null;
+      assert(
+        infoCalls.length === 1 &&
+          warnCalls.length === 0 &&
+          errorCalls.length === 0 &&
+          gemParsed?.component === 'CopilotDiagnostic' &&
+          gemParsed?.severity === 'INFO' &&
+          gemParsed?.provider === 'gemini' &&
+          gemParsed?.role === 'super_admin' &&
+          gemParsed?.status === 200 &&
+          gemParsed?.errorCategory === 'none' &&
+          gemParsed?.code === 'OK' &&
+          gemParsed?.outcome === 'success' &&
+          gemParsed?.requestId === 'req_log_gemini_200' &&
+          gemParsed?.latencyMs === 2404 &&
+          gemParsed?.retryCount === 0 &&
+          gemParsed?.circuitState === 'closed',
+        'Successful Gemini request (HTTP 200) logs valid top-level JSON at INFO via console.info with all diagnostic fields intact (never ERROR)'
+      );
+
+      // 10c. Genuine HTTP 5xx server failures -> ERROR via console.error
+      resetConsoleSpies();
+      emitCopilotDiagnostic({
+        event: 'copilot_request',
+        timestamp: '2026-12-15T12:00:02.000Z',
+        requestId: 'req_log_503',
+        role: 'soc_analyst',
+        provider: 'rag',
+        status: 503,
+        errorCategory: 'service_unavailable',
+        code: 'RAG_UNAVAILABLE',
+        latencyMs: 3100,
+        retryCount: 2,
+        circuitState: 'open',
+        outcome: 'error',
+      });
+      const err503Parsed = errorCalls.length === 1 ? parseDiagLine(errorCalls[0]) : null;
+      assert(
+        errorCalls.length === 1 &&
+          infoCalls.length === 0 &&
+          warnCalls.length === 0 &&
+          err503Parsed?.component === 'CopilotDiagnostic' &&
+          err503Parsed?.severity === 'ERROR' &&
+          err503Parsed?.status === 503 &&
+          err503Parsed?.errorCategory === 'service_unavailable' &&
+          err503Parsed?.code === 'RAG_UNAVAILABLE' &&
+          err503Parsed?.retryCount === 2 &&
+          err503Parsed?.circuitState === 'open' &&
+          err503Parsed?.outcome === 'error',
+        'Genuine HTTP 5xx server failure logs valid top-level JSON at ERROR via console.error'
+      );
+
+      // 10d. Expected HTTP 4xx client errors (400/401/403/429) -> WARN via console.warn, never console.error
+      resetConsoleSpies();
+      for (const [status, code, category] of [
+        [400, 'EMPTY_PROMPT', 'validation'],
+        [401, 'UNAUTHENTICATED', 'authentication'],
+        [403, 'ACCESS_DENIED', 'authorization'],
+        [429, 'RATE_LIMITED', 'rate_limit'],
+      ] as const) {
+        emitCopilotDiagnostic({
+          event: 'copilot_request',
+          timestamp: '2026-12-15T12:00:03.000Z',
+          requestId: `req_log_${status}`,
+          role: 'soc_analyst',
+          provider: 'router',
+          status,
+          errorCategory: category,
+          code,
+          latencyMs: 12,
+          retryCount: 0,
+          circuitState: 'closed',
+          outcome: 'error',
+        });
+      }
+      const allWarnParsed = warnCalls.map(parseDiagLine);
+      assert(
+        warnCalls.length === 4 &&
+          errorCalls.length === 0 &&
+          infoCalls.length === 0 &&
+          allWarnParsed.every(
+            (p) => p?.component === 'CopilotDiagnostic' && p?.severity === 'WARN' && p?.outcome === 'error'
+          ),
+        'Expected HTTP 4xx client errors (400/401/403/429) log valid top-level JSON at WARN via console.warn and never as ERROR'
+      );
+
+      // 10e. Client disconnect / cancellation (499 / CLIENT_DISCONNECTED) -> INFO, never ERROR
+      resetConsoleSpies();
+      emitCopilotDiagnostic({
+        event: 'copilot_request',
+        timestamp: '2026-12-15T12:00:04.000Z',
+        requestId: 'req_log_499',
+        role: 'soc_analyst',
+        provider: 'rag',
+        status: 499,
+        errorCategory: 'network',
+        code: 'CLIENT_DISCONNECTED',
+        latencyMs: 850,
+        retryCount: 0,
+        circuitState: 'closed',
+        outcome: 'error',
+      });
+      const disconnectParsed = infoCalls.length === 1 ? parseDiagLine(infoCalls[0]) : null;
+      assert(
+        infoCalls.length === 1 &&
+          warnCalls.length === 0 &&
+          errorCalls.length === 0 &&
+          resolveCopilotDiagnosticSeverity({
+            outcome: 'error',
+            status: 499,
+            code: 'CLIENT_DISCONNECTED',
+          }) === 'INFO' &&
+          disconnectParsed?.component === 'CopilotDiagnostic' &&
+          disconnectParsed?.severity === 'INFO' &&
+          disconnectParsed?.status === 499 &&
+          disconnectParsed?.code === 'CLIENT_DISCONNECTED',
+        'Client disconnect (HTTP 499 / CLIENT_DISCONNECTED) logs valid top-level JSON at INFO and never as ERROR'
+      );
+
+      // 10f. End-to-end router check using default console logger (no custom diagnosticLogger override)
+      let failGemini500 = false;
+      const defaultLoggerRouter = createCopilotRouter({
+        geminiService: new GeminiCopilotService({}, async () => {
+          if (failGemini500) {
+            throw new Error(
+              'Unexpected panic with key=AIzaSyLeakyKey1234567890 email=victim@corp.internal'
+            );
+          }
+          return 'Direct role summary.';
+        }),
+        ragClient: new ExternalRagClient({
+          baseUrl: 'https://rag-resilience.test',
+          fetchImpl: async (url) => {
+            if (String(url).endsWith('/health/ready')) {
+              return createValidReadyResponse();
+            }
+            return new Response(
+              JSON.stringify({
+                answer: 'Phishing is a social engineering attack.',
+                sources: [{ source: 'phishing.pdf', page: 1 }],
+                retrieved_chunks: 1,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          },
+        }),
+        tokenVerifier: mockTokenVerifier,
+        usageController: new InMemoryUsageController({
+          maxConcurrentRequests: 5,
+          maxRequestsPerMinutePerUser: 100,
+        }),
+        repositoryBundle: testRepos,
+      });
+
+      await withRouterServer(defaultLoggerRouter, async (baseUrl) => {
+        // End-to-end RAG 200 -> console.info, zero secrets or prompts in logs
+        resetConsoleSpies();
+        const e2eRag = await postChat(baseUrl, 'jwt-soc-analyst', { prompt: 'What is phishing?' });
+        const e2eRagDiag = infoCalls.map(parseDiagLine).find(Boolean);
+        const allRagLogs = [...infoCalls, ...warnCalls, ...errorCalls].join('\n');
+        assert(
+          e2eRag.status === 200 &&
+            errorCalls.length === 0 &&
+            warnCalls.length === 0 &&
+            e2eRagDiag?.severity === 'INFO' &&
+            e2eRagDiag?.provider === 'rag' &&
+            e2eRagDiag?.status === 200 &&
+            e2eRagDiag?.outcome === 'success' &&
+            !allRagLogs.includes('jwt-soc-analyst') &&
+            !allRagLogs.includes('What is phishing?'),
+          'End-to-end HTTP 200 RAG route emits top-level JSON via console.info with severity=INFO, 0 errors, and zero JWT/prompt leakage'
+        );
+
+        // End-to-end Gemini 200 -> console.info, zero secrets or prompts in logs
+        resetConsoleSpies();
+        const e2eGem = await postChat(baseUrl, 'jwt-soc-analyst', {
+          prompt: 'What is my role and responsibilities?',
+        });
+        const e2eGemDiag = infoCalls.map(parseDiagLine).find(Boolean);
+        const allGemLogs = [...infoCalls, ...warnCalls, ...errorCalls].join('\n');
+        assert(
+          e2eGem.status === 200 &&
+            errorCalls.length === 0 &&
+            warnCalls.length === 0 &&
+            e2eGemDiag?.severity === 'INFO' &&
+            e2eGemDiag?.provider === 'gemini' &&
+            e2eGemDiag?.status === 200 &&
+            e2eGemDiag?.outcome === 'success' &&
+            !allGemLogs.includes('jwt-soc-analyst') &&
+            !allGemLogs.includes('What is my role and responsibilities?'),
+          'End-to-end HTTP 200 Gemini route emits top-level JSON via console.info with severity=INFO, 0 errors, and zero JWT/prompt leakage'
+        );
+
+        // End-to-end expected 400 validation error -> console.warn, never console.error
+        resetConsoleSpies();
+        const e2e400 = await postChat(baseUrl, 'jwt-soc-analyst', { prompt: '   ' });
+        const e2e400Diag = warnCalls.map(parseDiagLine).find(Boolean);
+        assert(
+          e2e400.status === 400 &&
+            errorCalls.length === 0 &&
+            e2e400Diag?.severity === 'WARN' &&
+            e2e400Diag?.status === 400 &&
+            e2e400Diag?.code === 'EMPTY_PROMPT',
+          'End-to-end HTTP 400 validation error logs valid top-level JSON at WARN via console.warn (never ERROR)'
+        );
+
+        // End-to-end unexpected 500 server exception -> console.error, API keys & emails redacted
+        resetConsoleSpies();
+        failGemini500 = true;
+        const e2e500 = await postChat(baseUrl, 'jwt-soc-analyst', {
+          prompt: 'What is my role and responsibilities?',
+        });
+        failGemini500 = false;
+        const e2e500Diag = errorCalls.map(parseDiagLine).find(Boolean);
+        const all500Logs = [...infoCalls, ...warnCalls, ...errorCalls].join('\n');
+        assert(
+          e2e500.status === 500 &&
+            errorCalls.length >= 2 &&
+            e2e500Diag?.severity === 'ERROR' &&
+            e2e500Diag?.status === 500 &&
+            e2e500Diag?.code === 'INTERNAL_COPILOT_ERROR' &&
+            !all500Logs.includes('AIzaSyLeakyKey1234567890') &&
+            !all500Logs.includes('victim@corp.internal') &&
+            !all500Logs.includes('jwt-soc-analyst'),
+          'End-to-end HTTP 500 unexpected server exception logs valid top-level JSON at ERROR via console.error with keys/emails/JWT redacted'
+        );
+      });
+    } finally {
+      console.info = origInfo;
+      console.warn = origWarn;
+      console.error = origError;
     }
   }
 

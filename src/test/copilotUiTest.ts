@@ -543,6 +543,20 @@ async function runCopilotUiIntegrationTests() {
       drawerFile.includes('ROLE_PROMPT_SUGGESTIONS'),
       'Test: CopilotDrawer provides role-tailored prompt suggestions'
     );
+    assert(
+      drawerFile.includes('Waking up the knowledge service. This may take up to a minute.') &&
+        drawerFile.includes("loadingStatus === 'warming_up'") &&
+        drawerFile.includes("case 'RAG_WARMING_UP':") &&
+        drawerFile.includes("case 'RAG_READY_ERROR':"),
+      'Test: CopilotDrawer displays warming-up message only during cold starts and maps RAG_WARMING_UP & RAG_READY_ERROR as temporary startup states'
+    );
+
+    const useCopilotFile = readFileSync(resolve(process.cwd(), 'src/hooks/useCopilot.ts'), 'utf8');
+    assert(
+      useCopilotFile.includes('if (waitReady.configured && !waitReady.ready)') &&
+        useCopilotFile.includes("code: 'RAG_WARMING_UP'"),
+      'Test: useCopilot guards fallback { configured: true, ready: false } from wait readiness check so chat POST is never dispatched'
+    );
 
     const triggerFile = readFileSync(
       resolve(process.cwd(), 'src/components/copilot/CopilotTriggerButton.tsx'),

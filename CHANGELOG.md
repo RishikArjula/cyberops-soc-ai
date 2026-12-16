@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **RAG Readiness & Cold-Start Handling (`src/server/ai/ragClient.ts`, `copilotRouter.ts`, `copilotClientService.ts`, `useCopilot.ts`, `CopilotDrawer.tsx`):**
+  - Added authenticated `GET /api/copilot/rag-ready` supporting both coalesced quick probes (`2.5s` default probe timeout, `10s` client XHR timeout) and cold-start wait mode (`?wait=1`, `90s` server warmup budget, `8s` probe timeout, `3s` poll interval, `95s` client XHR timeout).
+  - Enforced strict upstream `/health/ready` payload validation (`isValidReadinessPayload`): requires HTTP `200`, `Content-Type: application/json`, bounded `16 KB` payload, `status === "ready"`, `knowledge_base === "ready"`, all five required checks (`auth_config`, `llm_config`, `jwks`, `database`, `embedding`) equal to `"ok"`, and no extra non-`"ok"` checks.
+  - Added single-flight coalesced polling (`checkQuickReady` and `ensureReady`) shared across concurrent callers with per-waiter cancellation and synchronous cleanup on last-waiter abort to prevent aborted-session races.
+  - Added frontend warmup precheck (`shouldCheckRagWarmupOnClient`) and temporary `"warming_up"` UI state so warm RAG services skip warmup UI completely, cold services show startup feedback without dispatching `POST /api/copilot/chat` while `ready: false`, and stale operational `entityId` values do not block general knowledge warmup checks for non-`super_admin` roles.
+- **Super Admin User-Directory Lookup (`src/server/ai/copilotIntentDetector.ts`, `copilotContextAssembler.ts`, `copilotKnowledgeRetriever.ts`, `copilotRouter.ts`):**
+  - Added 8 explicit user-directory phrases (`USER_DIRECTORY_PHRASES`: `user list`, `list users`, `all users`, `user accounts`, `platform users`, `registered users`, `operator list`, `user directory`) and `isUserDirectoryQuestion()` without matching standalone `"user"`/`"users"` and while preserving alert, task, MITRE, and host precedence.
+  - Enabled approved `super_admin` callers to retrieve platform user names, roles, and account statuses via request-scoped `repos.supabaseClient` (`public.user_profiles` under RLS), selecting strictly `platform_user_id, name, role, callsign, account_status` (`USER_DIRECTORY_SELECT_COLUMNS`), ordered deterministically (`platform_user_id ASC NULLS LAST, name ASC`) with bounded pagination (`USER_DIRECTORY_PAGE_SIZE = 50`, `page N` clamped to `1..100`).
+  - Added explicit state differentiation (`COMPLETE`, `PARTIAL`, `EMPTY`, `QUERY_ERROR`, `CLIENT_UNAVAILABLE`) so database errors are never reported as an empty directory, and prevented unrelated `audit_logs` from being injected as substitute evidence on pure user-directory queries.
+- **Architecture Documentation & Automated Test Coverage (`docs/HYBRID_COPILOT_ARCHITECTURE.md`, `src/test/copilotSuperAdminDirectoryTest.ts`, `package.json`):**
+  - Created `docs/HYBRID_COPILOT_ARCHITECTURE.md` documenting Hybrid Copilot request flows, routing, readiness/warmup behavior, Super Admin user-directory retrieval, RBAC/JWT/RLS protections, resilience/error handling, and known limitations.
+  - Added `src/test/copilotSuperAdminDirectoryTest.ts` (40 assertions) and wired it into `npm run test:copilot` (12 suites total; local automated verification with mocked services: 821 passed, 0 failed; `npm run lint` and `npm run build` passed).
+
+### Changed
+- **Timeout & Error Handling (`src/server/ai/ragClient.ts`, `copilotRouter.ts`, `copilotResilience.ts`, `copilotClientService.ts`, `CopilotDrawer.tsx`):**
+  - Separated the 90-second RAG cold-start readiness budget from the 28-second `POST /api/v1/chat` timeout and increased the client chat XHR timeout to 45 seconds (`DEFAULT_CHAT_TIMEOUT_MS = 45_000`).
+  - Marked `RagTimeoutError` (`504 RAG_TIMEOUT`) non-retryable in `classifyRagError()` to prevent retry-stacking on timed-out RAG chat calls while still tracking it in the RAG circuit breaker; excluded `RagWarmingUpError` (`503 RAG_WARMING_UP`) from retries and circuit-breaker failure counts.
+  - Mapped `RAG_WARMING_UP` and `RAG_READY_ERROR` (including transient `502`/`503`/`504` proxy responses during warmup) to temporary startup retry guidance in `CopilotDrawer.tsx`.
+  - Standardized `[CopilotDiagnostic]` logging levels (`console.info` for 200/4xx, `console.warn` for 5xx) without logging prompts, tokens, keys, emails, or response bodies.
+- **Hybrid Intent Routing & Response Conciseness (`src/server/ai/copilotIntentDetector.ts`, `copilotContextAssembler.ts`):**
+  - Added `USER_DIRECTORY_REGEX` to `APPLICATION_OR_LIVE_DATA_PATTERNS` so user-directory queries never route to the external Python RAG service.
+  - Updated Copilot system instructions so read-only operational/directory lookups answer the user's question directly first, format user directories as a compact Markdown table (`Name`, `Role`, `Status`), avoid repeating the UI's advisory disclaimer on simple lookups, and state unavailable data in 1–2 concise sentences while preserving detailed incident investigation rules and Gemini's `maxOutputTokens = 2048` budget.
+
+### Security
+- **User-Directory RBAC & Bypass Prevention:** Enforced `user.role === 'super_admin'` and `user.accountStatus === 'approved'` before querying `public.user_profiles`; non-`super_admin` roles (`soc_analyst`, `security_engineer`, `it_operations`) and unapproved accounts receive HTTP `403 ACCESS_DENIED` with zero database queries and zero external RAG calls, including when explicitly submitting `contextType: 'general_soc'`.
+- **Zero Privilege Escalation & Strict Data Minimization:** Directory retrieval executes exclusively via the caller's request-scoped Supabase client (public key + verified Bearer JWT under PostgreSQL RLS; never `SUPABASE_SERVICE_ROLE_KEY`) and never selects `email`, `avatar_url`, or credentials.
+- **Prompt-Injection & Privacy Sanitization:** Added `sanitizeUserDirectoryField()` to strip control chars, newlines, angle brackets, backticks, and pipe characters, cap field lengths at 80 chars, and mask embedded emails before context assembly; applied defense-in-depth `maskEmailAddresses()` on `platform_health` and user-directory responses in `copilotRouter.ts`.
+- **Readiness Endpoint Token Isolation:** Verified that caller JWTs and `Authorization` headers are never forwarded to upstream `GET /health/ready` readiness probes.
+
+---
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

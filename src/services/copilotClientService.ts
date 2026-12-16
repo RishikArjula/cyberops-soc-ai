@@ -58,8 +58,16 @@ export class CopilotClientError extends Error {
   }
 }
 
+export interface CopilotRagReadinessResponse {
+  configured: boolean;
+  ready: boolean;
+  requestId?: string;
+}
+
 const DEFAULT_STATUS_TIMEOUT_MS = 15_000;
 const DEFAULT_CHAT_TIMEOUT_MS = 45_000;
+const DEFAULT_RAG_READY_CHECK_TIMEOUT_MS = 10_000;
+const DEFAULT_RAG_READY_WAIT_TIMEOUT_MS = 95_000;
 const MAX_RETRY_AFTER_SECONDS = 3_600;
 
 const UPSTREAM_UNAVAILABLE_ERROR: CopilotApiError = {
@@ -416,4 +424,77 @@ export async function sendCopilotMessage(
   assertValidSuccessJsonResponse(response);
 
   return payload as CopilotChatResponse;
+}
+
+/**
+ * Checks whether the external RAG knowledge backend is warm (quick probe) or waits
+ * for cold-start readiness (`wait: true`, bounded by the server's 90-second warmup budget).
+ * Uses a separate timeout budget from chat requests so Render cold starts never consume chat timeout.
+ */
+export async function checkCopilotRagReadiness(
+  options?: CopilotRequestOptions & { wait?: boolean },
+  tokenOverride?: string
+): Promise<CopilotRagReadinessResponse> {
+  const token = tokenOverride !== undefined ? tokenOverride : await getClientAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const waitMode = Boolean(options?.wait);
+  const url = waitMode ? '/api/copilot/rag-ready?wait=1' : '/api/copilot/rag-ready';
+  const defaultTimeout = waitMode
+    ? DEFAULT_RAG_READY_WAIT_TIMEOUT_MS
+    : DEFAULT_RAG_READY_CHECK_TIMEOUT_MS;
+
+  const response = await executeCopilotXhr({
+    method: 'GET',
+    url,
+    headers,
+    timeoutMs: options?.timeoutMs ?? defaultTimeout,
+    signal: options?.signal,
+  });
+  const { status, payload, retryAfterHeader, requestIdHeader } = response;
+
+  if (status < 200 || status >= 300) {
+    const headerRetryAfter = parseClientRetryAfterHeader(retryAfterHeader);
+    const bodyRetryAfter =
+      typeof payload.retryAfterSeconds === 'number' &&
+      Number.isFinite(payload.retryAfterSeconds) &&
+      payload.retryAfterSeconds > 0
+        ? Math.min(Math.ceil(payload.retryAfterSeconds), MAX_RETRY_AFTER_SECONDS)
+        : undefined;
+    const retryAfterSeconds = headerRetryAfter ?? bodyRetryAfter;
+    const requestId =
+      (typeof payload.requestId === 'string' && payload.requestId.trim()) ||
+      (typeof requestIdHeader === 'string' && requestIdHeader.trim()) ||
+      undefined;
+
+    const isTransientProxyStatus = status === 502 || status === 503 || status === 504;
+    throw new CopilotClientError({
+      status,
+      code: payload.code || 'RAG_READY_ERROR',
+      errorCategory:
+        typeof payload.errorCategory === 'string'
+          ? payload.errorCategory
+          : isTransientProxyStatus
+            ? 'service_unavailable'
+            : undefined,
+      requestId,
+      message:
+        payload.error ||
+        (isTransientProxyStatus
+          ? 'The knowledge service is still starting up or temporarily unreachable. Please wait a few seconds and retry your question.'
+          : `Knowledge readiness check failed with HTTP ${status}`),
+      retryAfterSeconds,
+    });
+  }
+
+  assertValidSuccessJsonResponse(response);
+
+  return {
+    configured: Boolean(payload.configured),
+    ready: Boolean(payload.ready),
+    requestId: typeof payload.requestId === 'string' ? payload.requestId : undefined,
+  };
 }

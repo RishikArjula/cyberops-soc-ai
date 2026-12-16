@@ -352,6 +352,11 @@ export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependen
         return null;
       }
 
+      const platformUserId =
+        typeof profileRow.platform_user_id === 'string' && profileRow.platform_user_id.trim()
+          ? profileRow.platform_user_id.trim()
+          : null;
+
       // 3. Verify account is approved
       if (profileRow.account_status !== 'approved') {
         return {
@@ -362,6 +367,7 @@ export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependen
           callsign: profileRow.callsign || 'OPERATOR',
           title: profileRow.title || 'Security Operator',
           accountStatus: profileRow.account_status,
+          platformUserId,
         };
       }
 
@@ -374,6 +380,7 @@ export function createSupabaseTokenVerifier(deps?: SupabaseTokenVerifierDependen
         callsign: profileRow.callsign || 'OPERATOR',
         title: profileRow.title || 'Security Operator',
         accountStatus: 'approved',
+        platformUserId,
       };
     } catch {
       return null;

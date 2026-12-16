@@ -83,7 +83,10 @@ export const DEFAULT_CIRCUIT_BREAKER_CONFIG: CircuitBreakerConfig = {
   cooldownMs: 30_000,
 };
 
+export type CopilotDiagnosticSeverity = 'INFO' | 'WARN' | 'ERROR';
+
 export interface CopilotDiagnosticRecord {
+  component?: string;
   event: 'copilot_request';
   timestamp: string;
   requestId: string;
@@ -96,6 +99,7 @@ export interface CopilotDiagnosticRecord {
   retryCount: number;
   circuitState: CircuitBreakerState;
   outcome: 'success' | 'error';
+  severity?: CopilotDiagnosticSeverity;
 }
 
 export type CopilotDiagnosticLogger = (record: CopilotDiagnosticRecord) => void;
@@ -291,6 +295,32 @@ export class ProviderCircuitBreaker {
   }
 
   /**
+   * Non-mutating check indicating whether the breaker would currently reject a call
+   * (either open within cooldown or half-open with an active probe already in flight).
+   */
+  public getOpenBlockStatus(): { blocked: boolean; retryAfterSeconds?: number } {
+    if (this.state === 'open') {
+      const now = this.nowFn();
+      if (this.openedAtMs !== null && now - this.openedAtMs >= this.config.cooldownMs) {
+        return { blocked: false };
+      }
+      return {
+        blocked: true,
+        retryAfterSeconds: this.getRemainingCooldownSeconds(),
+      };
+    }
+
+    if (this.state === 'half_open' && this.halfOpenProbeInFlight) {
+      return {
+        blocked: true,
+        retryAfterSeconds: Math.max(1, Math.ceil(this.config.cooldownMs / 1000 / 4)),
+      };
+    }
+
+    return { blocked: false };
+  }
+
+  /**
    * Attempts to permit an upstream call. Transitions open -> half_open after cooldown
    * and allows a single probe call while half_open.
    */
@@ -471,7 +501,9 @@ export async function executeWithResilience<T>(
 
       const canRetryMore = classified.retryable && retryCount < policy.maxRetries;
       if (canRetryMore) {
-        const elapsedMs = nowFn() - startedAt;
+        // Measure total wall-clock duration since initial attempt dispatch (actual request execution
+        // time + any prior retry backoff delays) so slow failed attempts cannot stack retries past budget.
+        const elapsedMs = Math.max(0, nowFn() - startedAt);
         const remainingBudgetMs = policy.maxTotalRetryDurationMs - elapsedMs;
         const delayMs = computeRetryDelayMs({
           attemptIndex: retryCount,
@@ -529,22 +561,64 @@ export function resolveCorrelationId(incomingHeader?: string | string[]): string
 }
 
 /**
- * Emits a privacy-safe structured diagnostic event (never contains prompts, tokens, keys, or bodies).
+ * Resolves the operational log severity for a structured Copilot diagnostic event:
+ * - Successful responses (HTTP 2xx / outcome === 'success') -> INFO
+ * - Client disconnects / cancellations (HTTP 499 / CLIENT_DISCONNECTED) -> INFO (never ERROR)
+ * - Expected client errors (HTTP 4xx, e.g. 400/401/403/404/429) -> WARN
+ * - Genuine server / upstream failures (HTTP 5xx) -> ERROR
+ */
+export function resolveCopilotDiagnosticSeverity(
+  record: Pick<CopilotDiagnosticRecord, 'outcome' | 'status' | 'code'>
+): CopilotDiagnosticSeverity {
+  if (record.outcome === 'success' || (record.status >= 200 && record.status < 300)) {
+    return 'INFO';
+  }
+  if (record.status === 499 || record.code === 'CLIENT_DISCONNECTED') {
+    return 'INFO';
+  }
+  if (record.status >= 500) {
+    return 'ERROR';
+  }
+  if (record.status >= 400 && record.status < 500) {
+    return 'WARN';
+  }
+  return record.outcome === 'error' ? 'ERROR' : 'INFO';
+}
+
+/**
+ * Emits a privacy-safe single-line top-level structured JSON diagnostic event
+ * (never contains prompts, tokens, keys, or bodies).
+ *
+ * Emitting valid top-level JSON (with `component` and `severity` at the root object rather than
+ * a leading text prefix) allows Cloud Logging and structured stdout/stderr collectors to parse
+ * `severity` directly instead of falling back to unstructured text heuristics.
+ * Console methods remain strictly aligned with severity:
+ * - INFO (2xx success, 499 disconnects) -> console.info
+ * - WARN (expected 4xx client errors) -> console.warn
+ * - ERROR (genuine 5xx server/upstream failures) -> console.error
  */
 export function emitCopilotDiagnostic(
   record: CopilotDiagnosticRecord,
   logger?: CopilotDiagnosticLogger
 ): void {
+  const severity = record.severity ?? resolveCopilotDiagnosticSeverity(record);
+  const enrichedRecord: CopilotDiagnosticRecord = {
+    component: record.component ?? 'CopilotDiagnostic',
+    severity,
+    ...record,
+  };
+
   if (logger) {
-    logger(record);
+    logger(enrichedRecord);
     return;
   }
-  const line = JSON.stringify(record);
-  if (record.outcome === 'error' && record.status >= 500) {
-    console.warn(`[CopilotDiagnostic] ${line}`);
-  } else if (record.outcome === 'error') {
-    console.info(`[CopilotDiagnostic] ${line}`);
+
+  const line = JSON.stringify(enrichedRecord);
+  if (severity === 'ERROR') {
+    console.error(line);
+  } else if (severity === 'WARN') {
+    console.warn(line);
   } else {
-    console.info(`[CopilotDiagnostic] ${line}`);
+    console.info(line);
   }
 }

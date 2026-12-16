@@ -10,7 +10,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { ROLE_METADATA, ROLE_PERMISSIONS, getEffectiveTitle } from '../../types/auth';
+import { ROLE_METADATA, ROLE_PERMISSIONS, getEffectiveTitle, isValidPlatformUserId } from '../../types/auth';
 import { ThemeToggle } from '../common/ThemeToggle';
 import { BrandLogo } from '../common/BrandLogo';
 import { formatTimeIST } from '../../utils/timeUtils';
@@ -203,6 +203,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     {currentUser.name}
                   </div>
                   <div className="text-[10px] font-mono text-purple-600 dark:text-cyan-400 flex items-center gap-1">
+                    {isValidPlatformUserId(currentUser.platformUserId) && (
+                      <>
+                        <span className="font-bold text-indigo-700 dark:text-cyan-300">{currentUser.platformUserId}</span>
+                        <span>&bull;</span>
+                      </>
+                    )}
                     <span>{currentUser.callsign}</span>
                     <span>&bull;</span>
                     <span>{roleMeta?.label}</span>
@@ -236,8 +242,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold text-slate-900 dark:text-slate-100 truncate text-sm">
-                        {currentUser.name}
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-slate-900 dark:text-slate-100 truncate text-sm">
+                          {currentUser.name}
+                        </span>
+                        {isValidPlatformUserId(currentUser.platformUserId) && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200 dark:bg-indigo-950 dark:text-cyan-300 dark:border-indigo-800 shrink-0">
+                            {currentUser.platformUserId}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-purple-600 dark:text-cyan-400 truncate">
                         {currentUser.callsign} &bull; {currentUser.email}

@@ -39,6 +39,7 @@ import {
   ExternalRagSource,
 } from './types';
 import {
+  DEFAULT_RAG_READY_QUICK_PROBE_TIMEOUT_MS,
   ExternalRagClient,
   IRagClient,
   RagAuthError,
@@ -49,6 +50,7 @@ import {
   RagRateLimitError,
   RagTimeoutError,
   RagUnavailableError,
+  RagWarmingUpError,
   redactRagSensitiveData,
 } from './ragClient';
 import {
@@ -74,6 +76,7 @@ import {
   DetectedIntentResult,
   extractHostNameFromPrompt,
   isGeneralKnowledgeQuestion,
+  isUserDirectoryQuestion,
 } from './copilotIntentDetector';
 import {
   deduplicateCitations,
@@ -279,13 +282,25 @@ function classifyRagError(err: unknown): ClassifiedUpstreamError {
       countsTowardCircuitBreaker: true,
     };
   }
+  if (err instanceof RagWarmingUpError) {
+    return {
+      status: 503,
+      code: err.code,
+      errorCategory: 'service_unavailable',
+      message: err.message,
+      retryable: false,
+      countsTowardCircuitBreaker: false,
+      retryAfterSeconds: err.retryAfterSeconds ?? 15,
+    };
+  }
   if (err instanceof RagTimeoutError) {
     return {
       status: 504,
       code: err.code,
       errorCategory: 'timeout',
       message: err.message,
-      retryable: true,
+      // Never auto-retry timed-out POST /api/v1/chat calls (prevents retry-stacking)
+      retryable: false,
       countsTowardCircuitBreaker: true,
     };
   }
@@ -600,6 +615,109 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
     }
   });
 
+  // Authenticated RAG readiness check endpoint (supports quick check and ?wait=1 cold-start wait).
+  // Never forwards user JWTs to the Render /health/ready endpoint and never exposes RAG_API_BASE_URL.
+  router.get('/rag-ready', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    const requestId = resolveCorrelationId(req.headers['x-request-id']);
+    res.setHeader('X-Request-Id', requestId);
+
+    const user = req.user;
+    if (!user) {
+      res.status(401).json({ error: 'Unauthenticated caller.', code: 'UNAUTHENTICATED', requestId });
+      return;
+    }
+
+    if (!ragClient.isConfigured()) {
+      res.status(200).json({ configured: false, ready: false, requestId });
+      return;
+    }
+
+    const waitMode = req.query?.wait === '1' || req.query?.wait === 'true';
+    const openStatus = ragCircuitBreaker.getOpenBlockStatus();
+    if (openStatus.blocked) {
+      if (waitMode) {
+        const retryAfter = openStatus.retryAfterSeconds ?? 15;
+        res.setHeader('Retry-After', String(retryAfter));
+        res.status(503).json({
+          error:
+            'The knowledge service is temporarily in cooldown after repeated failures. Please retry shortly.',
+          code: 'CIRCUIT_OPEN',
+          errorCategory: 'service_unavailable',
+          retryAfterSeconds: retryAfter,
+          requestId,
+        });
+        return;
+      }
+      res.status(200).json({ configured: true, ready: false, requestId });
+      return;
+    }
+
+    const disconnectController = new AbortController();
+    const handleResponseClose = () => {
+      if (!res.writableEnded) {
+        disconnectController.abort();
+      }
+    };
+    res.on('close', handleResponseClose);
+
+    try {
+      if (waitMode) {
+        if (typeof ragClient.ensureReady === 'function') {
+          await ragClient.ensureReady({ signal: disconnectController.signal });
+        } else if (typeof ragClient.probeReadyOnce === 'function') {
+          const ok = await ragClient.probeReadyOnce({ signal: disconnectController.signal });
+          if (!ok) {
+            throw new RagWarmingUpError();
+          }
+        }
+        if (!res.writableEnded && !res.headersSent) {
+          res.status(200).json({ configured: true, ready: true, requestId });
+        }
+        return;
+      }
+
+      const ready =
+        typeof ragClient.checkQuickReady === 'function'
+          ? await ragClient.checkQuickReady({
+              signal: disconnectController.signal,
+              timeoutMs: DEFAULT_RAG_READY_QUICK_PROBE_TIMEOUT_MS,
+            })
+          : typeof ragClient.probeReadyOnce === 'function'
+            ? await ragClient.probeReadyOnce({
+                signal: disconnectController.signal,
+                timeoutMs: DEFAULT_RAG_READY_QUICK_PROBE_TIMEOUT_MS,
+              })
+            : true;
+
+      if (!res.writableEnded && !res.headersSent) {
+        res.status(200).json({ configured: true, ready, requestId });
+      }
+    } catch (err: unknown) {
+      if (err instanceof ClientDisconnectedError || disconnectController.signal.aborted) {
+        return;
+      }
+      if (err instanceof RagWarmingUpError) {
+        const retryAfter = err.retryAfterSeconds ?? 15;
+        if (!res.writableEnded && !res.headersSent) {
+          res.setHeader('Retry-After', String(retryAfter));
+          res.status(503).json({
+            error: err.message,
+            code: err.code,
+            errorCategory: 'service_unavailable',
+            retryAfterSeconds: retryAfter,
+            requestId,
+          });
+        }
+        return;
+      }
+      if (!res.writableEnded && !res.headersSent) {
+        res.status(200).json({ configured: true, ready: false, requestId });
+      }
+    } finally {
+      res.off('close', handleResponseClose);
+    }
+  });
+
   // Main Copilot chat query endpoint
   router.post('/chat', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const requestStartedAt = nowFn();
@@ -885,6 +1003,18 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
           throw new RagAuthError('Authentication token is required to query the knowledge service.');
         }
 
+        // Short-circuit immediately when the RAG circuit breaker is open (0 upstream calls)
+        const openStatus = ragCircuitBreaker.getOpenBlockStatus();
+        if (openStatus.blocked) {
+          throw new CircuitOpenError('rag', openStatus.retryAfterSeconds ?? 15);
+        }
+
+        // Render cold-start readiness gate (90s separate budget, single-flight coalesced, no JWT forwarded).
+        // Guarantees POST /api/v1/chat is never sent while the RAG backend is waking up.
+        if (typeof ragClient.ensureReady === 'function') {
+          await ragClient.ensureReady({ signal: disconnectController.signal });
+        }
+
         const cleanQuestion = prompt.trim();
         const {
           value: ragResult,
@@ -1077,7 +1207,7 @@ export function createCopilotRouter(options: CopilotRouterOptions = {}): Router 
       const rawFinalText =
         formattedResponseText.length > 0 ? formattedResponseText : generationResult.text.trim();
       const finalResponseText =
-        resolvedContextType === 'platform_health'
+        resolvedContextType === 'platform_health' || isUserDirectoryQuestion(prompt)
           ? maskEmailAddresses(rawFinalText)
           : rawFinalText;
 

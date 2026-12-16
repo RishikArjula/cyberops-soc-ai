@@ -21,7 +21,13 @@ import {
   Filter,
   RefreshCw,
 } from 'lucide-react';
-import { UserProfile, UserRole, ROLE_METADATA } from '../../types/auth';
+import {
+  UserProfile,
+  UserRole,
+  ROLE_METADATA,
+  formatDisplayPlatformUserId,
+  isValidPlatformUserId,
+} from '../../types/auth';
 import { AuditLogEntry } from '../../types/audit';
 import { Modal } from '../common/Modal';
 import {
@@ -72,6 +78,7 @@ function isValidGovernanceRpcResult(data: unknown): data is AdminGovernProfileRp
 const INITIAL_DEV_PROFILES: UserProfile[] = [
   {
     id: 'usr-analyst-01',
+    platformUserId: 'SOC001',
     name: 'Alex Mercer',
     email: 'alex.mercer@soc.internal',
     role: 'soc_analyst',
@@ -82,6 +89,7 @@ const INITIAL_DEV_PROFILES: UserProfile[] = [
   },
   {
     id: 'usr-engineer-01',
+    platformUserId: 'SE001',
     name: 'Elena Rostova',
     email: 'elena.rostova@soc.internal',
     role: 'security_engineer',
@@ -92,6 +100,7 @@ const INITIAL_DEV_PROFILES: UserProfile[] = [
   },
   {
     id: 'usr-itops-01',
+    platformUserId: 'IT001',
     name: 'Marcus Vance',
     email: 'marcus.vance@soc.internal',
     role: 'it_operations',
@@ -102,6 +111,7 @@ const INITIAL_DEV_PROFILES: UserProfile[] = [
   },
   {
     id: 'usr-admin-01',
+    platformUserId: 'SA001',
     name: 'Sarah Chen',
     email: 'sarah.chen@soc.internal',
     role: 'super_admin',
@@ -112,6 +122,7 @@ const INITIAL_DEV_PROFILES: UserProfile[] = [
   },
   {
     id: 'usr-pending-01',
+    platformUserId: null,
     name: 'Devon Vance',
     email: 'devon.vance@soc.internal',
     role: 'soc_analyst',
@@ -122,6 +133,7 @@ const INITIAL_DEV_PROFILES: UserProfile[] = [
   },
   {
     id: 'usr-pending-02',
+    platformUserId: null,
     name: 'Morgan Blake',
     email: 'morgan.blake@soc.internal',
     role: 'it_operations',
@@ -438,9 +450,13 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
       clearSelectedRole(targetUser.id);
 
       if (auditConfirmed) {
+        const assignedPlatformId = rpcResult?.platform_user_id;
+        const idSuffix = isValidPlatformUserId(assignedPlatformId)
+          ? ` Assigned User ID: ${assignedPlatformId.trim()}.`
+          : '';
         setFeedback({
           type: 'success',
-          message: `Account for ${targetUser.name} (${targetUser.email}) approved successfully as ${ROLE_METADATA[assignedRole].label}.`,
+          message: `Account for ${targetUser.name} (${targetUser.email}) approved successfully as ${ROLE_METADATA[assignedRole].label}.${idSuffix}`,
         });
         fetchAdminAuditLogs();
       } else {
@@ -1022,6 +1038,17 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
           </div>
         )}
 
+        {/* User Directory Column Header */}
+        {filteredProfiles.length > 0 && (
+          <div className="hidden md:flex items-center justify-between gap-4 px-4 py-2 bg-slate-50/80 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-3 flex-1 min-w-0">
+              <span className="w-28 shrink-0">User ID</span>
+              <span>Name &bull; Role &bull; Account Status</span>
+            </div>
+            <span className="shrink-0">Governance Actions</span>
+          </div>
+        )}
+
         {/* User Approval Table */}
         <div className="max-h-[560px] overflow-y-auto overflow-x-auto divide-y divide-slate-200 dark:divide-slate-800">
           {filteredProfiles.length === 0 ? (
@@ -1044,53 +1071,74 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
               const isLastAdmin = isLastSuperAdmin(user, profiles);
               const assignedRole = selectedRoles[user.id] || user.role || 'soc_analyst';
               const isLoading = actionLoading[user.id];
+              const hasPlatformId = isValidPlatformUserId(user.platformUserId);
+              const displayUserId = formatDisplayPlatformUserId(user.platformUserId, user.accountStatus);
 
               return (
                 <div
                   key={user.id}
                   className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/50 dark:hover:bg-slate-950/40 transition"
                 >
-                  {/* User Details */}
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {user.name}
+                  {/* User Details with Role-Based User ID */}
+                  <div className="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 min-w-0 flex-1">
+                    <div className="md:w-28 shrink-0">
+                      <span
+                        title={
+                          hasPlatformId
+                            ? `Immutable database-assigned User ID (${displayUserId})`
+                            : 'User ID is assigned automatically by the database upon role approval'
+                        }
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${
+                          hasPlatformId
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/80 dark:text-cyan-300 dark:border-indigo-800'
+                            : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700'
+                        }`}
+                      >
+                        {displayUserId}
                       </span>
-                      <span className="font-mono text-[10px] text-slate-400">({user.email})</span>
-
-                      {/* Status Badge */}
-                      {isApproved && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
-                          APPROVED &bull; {user.role ? ROLE_METADATA[user.role]?.label : 'OPERATOR'}
-                        </span>
-                      )}
-                      {isPending && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 animate-pulse">
-                          PENDING APPROVAL
-                        </span>
-                      )}
-                      {isDisabled && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800">
-                          SUSPENDED / DISABLED
-                        </span>
-                      )}
-                      {isRejected && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
-                          REJECTED
-                        </span>
-                      )}
-                      {isSelf && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
-                          CURRENT SESSION
-                        </span>
-                      )}
                     </div>
 
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-3">
-                      <span>Callsign: <strong className="text-slate-700 dark:text-slate-300">{user.callsign}</strong></span>
-                      {user.createdAt && (
-                        <span>Registered: {new Date(user.createdAt).toLocaleDateString()}</span>
-                      )}
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {user.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">({user.email})</span>
+
+                        {/* Status Badge */}
+                        {isApproved && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+                            APPROVED &bull; {user.role ? ROLE_METADATA[user.role]?.label : 'OPERATOR'}
+                          </span>
+                        )}
+                        {isPending && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 animate-pulse">
+                            PENDING APPROVAL
+                          </span>
+                        )}
+                        {isDisabled && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800">
+                            SUSPENDED / DISABLED
+                          </span>
+                        )}
+                        {isRejected && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+                            REJECTED
+                          </span>
+                        )}
+                        {isSelf && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
+                            CURRENT SESSION
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-3 flex-wrap">
+                        <span>Callsign: <strong className="text-slate-700 dark:text-slate-300">{user.callsign}</strong></span>
+                        {user.createdAt && (
+                          <span>Registered: {new Date(user.createdAt).toLocaleDateString()}</span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -1421,6 +1469,9 @@ export const PlatformAdminDashboard: React.FC<PlatformAdminDashboardProps> = ({ 
                   </span>.
                 </p>
                 <div className="p-3 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-[11px] text-purple-900 dark:text-purple-300 space-y-1 font-mono">
+                  <div>
+                    Existing User ID ({formatDisplayPlatformUserId(governanceModal.targetUser.platformUserId, governanceModal.targetUser.accountStatus)}) is immutable and will be preserved across this role change.
+                  </div>
                   <div>Access changes will take effect immediately across all dashboard views.</div>
                   <div>An immutable audit record will be logged with your administrator identity.</div>
                 </div>

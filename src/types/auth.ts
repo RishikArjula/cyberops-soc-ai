@@ -25,6 +25,44 @@ export interface UserProfile {
   lastLoginAt?: string | null;
 }
 
+export type RoleUserIdPrefix = 'SOC' | 'SE' | 'IT' | 'SA';
+
+/**
+ * Authoritative prefix mapping for database-assigned role-based platform user IDs.
+ * Independent PostgreSQL sequences generate SOC001+, SE001+, IT001+, and SA001+.
+ */
+export const ROLE_USER_ID_PREFIX: Record<UserRole, RoleUserIdPrefix> = {
+  soc_analyst: 'SOC',
+  security_engineer: 'SE',
+  it_operations: 'IT',
+  super_admin: 'SA',
+};
+
+/**
+ * Matches valid database-generated role-based platform user IDs (e.g. SOC001, SE001, IT001, SA001, SOC1000).
+ */
+export const PLATFORM_USER_ID_REGEX = /^(SA|SOC|IT|SE)[0-9]{3,}$/;
+
+export function isValidPlatformUserId(value: unknown): value is string {
+  return typeof value === 'string' && PLATFORM_USER_ID_REGEX.test(value.trim());
+}
+
+/**
+ * Formats a user's database-assigned role-based ID for display without ever fabricating an ID.
+ */
+export function formatDisplayPlatformUserId(
+  platformUserId?: string | null,
+  accountStatus?: AccountStatus
+): string {
+  if (isValidPlatformUserId(platformUserId)) {
+    return platformUserId.trim();
+  }
+  if (accountStatus === 'pending') {
+    return 'Pending Approval';
+  }
+  return 'Unassigned';
+}
+
 export interface UpdateProfileInput {
   name: string;
   callsign: string;
@@ -454,6 +492,7 @@ export const ROLE_METADATA: Record<UserRole, { label: string; badge: string; des
 export const DEMO_PERSONAS: Record<UserRole, UserProfile> = {
   soc_analyst: {
     id: 'usr-analyst-01',
+    platformUserId: 'SOC001',
     name: 'Alex Mercer',
     email: 'alex.mercer@soc.internal',
     role: 'soc_analyst',
@@ -463,6 +502,7 @@ export const DEMO_PERSONAS: Record<UserRole, UserProfile> = {
   },
   security_engineer: {
     id: 'usr-engineer-01',
+    platformUserId: 'SE001',
     name: 'Elena Rostova',
     email: 'elena.rostova@soc.internal',
     role: 'security_engineer',
@@ -472,6 +512,7 @@ export const DEMO_PERSONAS: Record<UserRole, UserProfile> = {
   },
   it_operations: {
     id: 'usr-itops-01',
+    platformUserId: 'IT001',
     name: 'Marcus Vance',
     email: 'marcus.vance@soc.internal',
     role: 'it_operations',
@@ -481,6 +522,7 @@ export const DEMO_PERSONAS: Record<UserRole, UserProfile> = {
   },
   super_admin: {
     id: 'usr-admin-01',
+    platformUserId: 'SA001',
     name: 'Sarah Lin',
     email: 'sarah.lin@platform.internal',
     role: 'super_admin',

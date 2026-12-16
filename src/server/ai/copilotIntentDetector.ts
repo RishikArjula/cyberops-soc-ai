@@ -261,6 +261,79 @@ const TASK_KEYWORDS = [
   'endpoint containment',
 ];
 
+export const USER_DIRECTORY_PHRASES = [
+  'user list',
+  'list users',
+  'all users',
+  'user accounts',
+  'platform users',
+  'registered users',
+  'operator list',
+  'user directory',
+] as const;
+
+const USER_DIRECTORY_REGEX =
+  /\b(?:user\s+list|list\s+(?:of\s+|all\s+(?:the\s+)?)?(?:registered\s+|platform\s+)?users|show\s+(?:me\s+)?(?:all\s+(?:the\s+)?|the\s+)?(?:registered\s+|platform\s+)?users|all\s+(?:the\s+)?(?:registered\s+|platform\s+)?users|user\s+accounts|platform\s+users|registered\s+users|operator\s+list|user\s+directory|user\s+names?(?:\s+and\s+(?:their\s+)?roles?)?|names\s+and\s+roles(?:\s+of\s+(?:all\s+|the\s+)?users)?|who\s+are\s+(?:all\s+)?(?:the\s+)?(?:registered\s+|platform\s+)?users(?:\s+(?:in|on)\s+(?:the\s+)?(?:platform|system|kryptrion))?|users\s+(?:in|on)\s+(?:the\s+)?(?:platform|system|kryptrion))\b/i;
+
+const OPERATIONAL_USER_SCOPE_EXCLUSION_REGEX =
+  /\b(?:in|for|from|on|triggered|observed\s+in|associated\s+with|referenced\s+in)\s+(?:an?\s+|the\s+|high\s+severity\s+|open\s+|active\s+|failed\s+)?(?:alerts?|incidents?|tasks?|remediation\s+tasks?|hosts?|endpoints?|telemetry|sysmon)\b/i;
+
+const LOGIN_OR_ACTIVITY_REGEX =
+  /\b(?:login\s+(?:activity|history|events?|logs?|records?)|recent\s+logins?|sign[- ]?in\s+(?:activity|history|events?|logs?|records?)|account\s+activity|my\s+recent\s+(?:logins?|activity)|authentication\s+(?:activity|history|events?|logs?))\b/i;
+
+const AUDIT_OR_GOVERNANCE_LOG_REGEX =
+  /\b(?:audit\s+(?:logs?|records?|trail|events?)|governance\s+(?:logs?|events?|actions?|audit)|(?:lock|unlock)\s+account\s+(?:logs?|events?|history))\b/i;
+
+const OPERATOR_RESPONSIBILITIES_REGEX =
+  /\b(?:my\s+(?:role(?:\s+responsibilit(?:y|ies))?|responsibilit(?:y|ies)|permissions?|capabilities|access|scope)|what\s+(?:are|is)\s+my\s+(?:role|responsibilit(?:y|ies)|permissions?)|who\s+am\s+i)\b/i;
+
+/**
+ * Determines whether a prompt is requesting the KRYPTRION platform user directory.
+ * Explicitly excludes alert/task/MITRE/host-scoped queries and never matches standalone "user"/"users".
+ */
+export function isUserDirectoryQuestion(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean) return false;
+  if (
+    ALERT_ID_REGEX.test(clean) ||
+    TASK_ID_REGEX.test(clean) ||
+    MITRE_TECHNIQUE_REGEX.test(clean) ||
+    MITRE_TACTIC_REGEX.test(clean) ||
+    Boolean(extractHostNameFromPrompt(clean)) ||
+    OPERATIONAL_USER_SCOPE_EXCLUSION_REGEX.test(clean)
+  ) {
+    return false;
+  }
+  return USER_DIRECTORY_REGEX.test(clean);
+}
+
+/**
+ * Determines whether a prompt explicitly requests login, sign-in, or personal account activity.
+ */
+export function isLoginOrActivityQuestion(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean) return false;
+  return LOGIN_OR_ACTIVITY_REGEX.test(clean);
+}
+
+/**
+ * Determines whether a prompt explicitly requests governance or operational audit logs.
+ */
+export function isAuditOrGovernanceLogQuestion(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean) return false;
+  return AUDIT_OR_GOVERNANCE_LOG_REGEX.test(clean);
+}
+
+/**
+ * Determines whether a prompt asks about the signed-in operator's own role or responsibilities.
+ */
+export function isOperatorResponsibilitiesQuestion(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean) return false;
+  return OPERATOR_RESPONSIBILITIES_REGEX.test(clean);
+}
+
 const PLATFORM_KEYWORDS = [
   'platform health',
   'platform diagnostics',
@@ -279,6 +352,7 @@ const PLATFORM_KEYWORDS = [
   'account status',
   'platform metrics',
   'operator approval',
+  ...USER_DIRECTORY_PHRASES,
 ];
 
 /**
@@ -293,6 +367,8 @@ export const APPLICATION_OR_LIVE_DATA_PATTERNS: RegExp[] = [
   /\b(isolate|un-?isolate|quarantine|lock\s+account|unlock\s+account|disable\s+user|approve\s+user|close\s+alert|assign\s+task|create\s+task|update\s+task|deploy\s+rule|block\s+ip|reset\s+password|revoke\s+session|delete\s+record|execute\s+command|run\s+scan)\b/i,
   /\b(this\s+(?:alert|task|event|evidence|incident|host|asset|endpoint|ip|log|finding|screen|page|view|panel|record)|what\s+happened\s+here|right\s+now|currently\s+open|in\s+the\s+queue|on\s+(?:my|the)\s+dashboard|awaiting\s+approval)\b/i,
   /\b(ALT-[A-Za-z0-9_-]+|TSK-[A-Za-z0-9_-]+|T\d{4}(?:\.\d{3})?|TA\d{4}|AUD-[A-Za-z0-9_-]+)\b/i,
+  USER_DIRECTORY_REGEX,
+  LOGIN_OR_ACTIVITY_REGEX,
 ];
 
 /**
@@ -489,7 +565,13 @@ export class CopilotIntentDetector {
     const alertScore = this.calculateKeywordScore(lowerPrompt, ALERT_KEYWORDS);
     const mitreScore = this.calculateKeywordScore(lowerPrompt, MITRE_KEYWORDS);
     const taskScore = this.calculateKeywordScore(lowerPrompt, TASK_KEYWORDS);
-    const platformScore = this.calculateKeywordScore(lowerPrompt, PLATFORM_KEYWORDS);
+    const basePlatformScore = this.calculateKeywordScore(lowerPrompt, PLATFORM_KEYWORDS);
+    const matchesPlatformDirectoryOrAdminActivity =
+      isUserDirectoryQuestion(cleanPrompt) ||
+      (input.userRole === 'super_admin' && isLoginOrActivityQuestion(cleanPrompt));
+    const platformScore = matchesPlatformDirectoryOrAdminActivity
+      ? Math.max(basePlatformScore, 2)
+      : basePlatformScore;
 
     // 3b. Host-only operational query routing (e.g. "Explain SIM-WIN-001", "What alerts exist for FILESERVER-01?")
     if (extractedHostName) {
